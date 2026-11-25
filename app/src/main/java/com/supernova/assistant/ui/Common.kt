@@ -1,0 +1,76 @@
+package com.supernova.assistant.ui
+
+import com.supernova.assistant.core.NovaService
+
+/** What the screens show about setup and settings, read fresh whenever the app comes to the front. */
+data class SetupStatus(
+    val missingPermissions: List<String>,
+    val notificationAccess: Boolean,
+    val batteryUnrestricted: Boolean,
+    val redialCatcher: Boolean,
+    val fullGreeting: Boolean,
+    val wakeWord: Boolean,
+    val headsetWake: Boolean,
+    val sleepWithoutHeadset: Boolean,
+    /** Voices Nova can use, and the one she uses now. */
+    val voices: List<VoiceChoice>,
+    val voiceName: String?,
+    val announceMessages: Boolean,
+    /** Your busy-message wording ({name} = your name), and how it reads now. */
+    val busyReplyTemplate: String,
+    val busyReplyPreview: String,
+    val liveVoice: Boolean,
+    val liveVoiceName: String,
+    /** What Nova remembers about you, oldest first. */
+    val memoryFacts: List<String>,
+    /** Nova may open Google Maps from the background ("Display over other apps"). */
+    val canOpenMaps: Boolean,
+    /** Your emergency contacts' names, in the order Nova alerts them. */
+    val emergencyContacts: List<String>,
+    val voiceStyle: String,
+    /** AI service ("Groq", "Gemini", "OpenRouter") to whether a key is saved for it. */
+    val aiKeys: Map<String, Boolean>,
+) {
+    /** The things Nova can't work properly without. */
+    val essentialsDone: Boolean get() = missingPermissions.isEmpty() && notificationAccess && batteryUnrestricted
+}
+
+data class VoiceChoice(val name: String, val label: String)
+
+/** What the screens can ask the app to do. */
+class NovaActions(
+    val requestPermissions: () -> Unit,
+    val openNotificationAccess: () -> Unit,
+    val openBatterySettings: () -> Unit,
+    val startNova: () -> Unit,
+    val stopNova: () -> Unit,
+    val talk: () -> Unit,
+    val allowRedialCatcher: () -> Unit,
+    val setWakeWord: (Boolean) -> Unit,
+    val setHeadsetWake: (Boolean) -> Unit,
+    val setSleepWithoutHeadset: (Boolean) -> Unit,
+    /** Picks Nova's voice and plays a sample of it. */
+    val chooseVoice: (String) -> Unit,
+    /** Picks the voice style ("Natural", "Bright", "Cute") and plays a sample. */
+    val chooseVoiceStyle: (String) -> Unit,
+    val setAnnounceMessages: (Boolean) -> Unit,
+    /** Saves your busy-message wording; null puts back the default. */
+    val saveBusyReply: (String?) -> Unit,
+    val setLiveVoice: (Boolean) -> Unit,
+    val chooseLiveVoice: (String) -> Unit,
+    val forgetFact: (String) -> Unit,
+    val forgetAllFacts: () -> Unit,
+    val allowOpenMaps: () -> Unit,
+    val removeEmergencyContact: (String) -> Unit,
+    /** Opens Google's screen for downloading more voices. */
+    val getMoreVoices: () -> Unit,
+    val setFullGreeting: (Boolean) -> Unit,
+    val forgetSims: () -> Unit,
+    val saveAiKey: (service: String, key: String?) -> Unit,
+    val testAi: (service: String, onResult: (String) -> Unit) -> Unit,
+    val runTest: (NovaService.Test, String?) -> Unit,
+    val musicPrevious: () -> Unit,
+    val musicPlayPause: () -> Unit,
+    val musicNext: () -> Unit,
+)
+

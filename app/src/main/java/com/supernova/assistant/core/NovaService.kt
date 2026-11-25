@@ -1,0 +1,1620 @@
+package com.supernova.assistant.core
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.graphics.drawable.Icon
+import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.media.AudioPlaybackConfiguration
+import android.media.ToneGenerator
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.SystemClock
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import android.telecom.TelecomManager
+import android.telephony.TelephonyCallback
+import android.telephony.TelephonyManager
+import android.view.KeyEvent
+import androidx.core.content.IntentCompat
+import com.supernova.assistant.MainActivity
+import com.supernova.assistant.R
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import android.media.MediaMetadata
+import android.os.BatteryManager
+import com.supernova.brain.Assistant
+import com.supernova.brain.ai.LlmBrain
+import com.supernova.brain.ai.ProviderPool
+import com.supernova.brain.Command
+import com.supernova.brain.Contact
+import com.supernova.brain.MediaAction
+import com.supernova.brain.Nova
+import com.supernova.brain.NovaReply
+import com.supernova.brain.Sims
+import com.supernova.brain.Facts
+import com.supernova.brain.ReminderTime
+import com.supernova.brain.weather.WeatherClient
+import com.supernova.brain.traffic.BadTrafficKey
+import com.supernova.brain.traffic.TrafficClient
+import com.supernova.brain.traffic.TrafficWords
+import com.supernova.brain.weather.WeatherWords
+import android.telecom.PhoneAccountHandle
+import android.telephony.SubscriptionManager
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.IOException
+import java.time.LocalTime
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.coroutines.resume
+import kotlin.random.Random
+
+/** One line of the recent conversation shown on the home screen. [via] is the AI service that answered, if any. */
+data class ChatLine(val fromNova: Boolean, val text: String, val time: String, val via: String? = null)
+
+/**
+ * Nova mode: a foreground service with microphone access, so Nova keeps working after you lock
+ * the phone. It listens for "Hey Nova", catches the headset's redial button, runs conversations,
+ * and carries out calls and music commands. It also runs the diagnostics tests.
+ */
+class NovaService : Service() {
+
+    enum class Test(val label: String, val countdown: Boolean = true) {
+        RECORD("Mic recording"),
+        MIC_LINK("Mic link for 30 seconds"),
+        SPEECH("Speech recognizer"),
+        VOICE_MEDIA("Voice through the music audio"),
+        VOICE_CALL("Voice through the call audio"),
+        CALL("Phone call"),
+        TAKE_BUTTONS("Send button presses to this app", countdown = false),
+    }
+
+    companion object {
+        private const val ACTION_START = "com.supernova.assistant.action.START"
+        private const val ACTION_STOP = "com.supernova.assistant.action.STOP"
+        private const val ACTION_TEST = "com.supernova.assistant.action.TEST"
+        private const val ACTION_TALK = "com.supernova.assistant.action.TALK"
+        private const val EXTRA_TEST = "test"
+        private const val EXTRA_NUMBER = "number"
+        private const val EXTRA_KEEP_ON = "keep_on"
+        private const val EXTRA_AFTER_RESTART = "after_restart"
+        private const val CHANNEL_ID = "ride_mode"
+        private const val NOTIFICATION_ID = 1
+        private const val COUNTDOWN_MS = 10_000L
+        private const val MAX_ROUNDS = 6
+        private const val FULL_GREETING_EVERY_MS = 3 * 60 * 60_000L
+        private const val SPEECH_TAIL_MS = 250L // wait for her last word to finish in the headset before listening
+        private const val EARLY_FINISH_MS = 650L // a pause this long after a complete command ends listening
+        // Instant commands answer in well under this; anything slower (the AI, weather, traffic) gets a
+        // natural "Hmm, let me see…" while the answer is on its way.
+        private const val PATIENCE_MS = 600L
+        private const val MAPS = "com.google.android.apps.maps"
+        private const val NO_WEATHER = "The weather service didn't answer. Try again in a minute."
+
+        private val _running = MutableStateFlow(false)
+        val running: StateFlow<Boolean> = _running.asStateFlow()
+
+        private val _talking = MutableStateFlow(false)
+
+        /** True while Nova is in a conversation: greeting, listening or answering. */
+        val talking: StateFlow<Boolean> = _talking.asStateFlow()
+
+        private val _chat = MutableStateFlow<List<ChatLine>>(emptyList())
+
+        /** The recent conversation, oldest first, for the home screen. */
+        val chat: StateFlow<List<ChatLine>> = _chat.asStateFlow()
+
+        private fun addChat(fromNova: Boolean, text: String, via: String? = null) {
+            if (text.isBlank()) return
+            val time = SimpleDateFormat("HH:mm", Locale.US).format(Date())
+            _chat.value = (_chat.value + ChatLine(fromNova, text, time, via)).takeLast(40)
+        }
+
+        fun start(context: Context, afterRestart: Boolean = false) {
+            context.startForegroundService(
+                Intent(context, NovaService::class.java).setAction(ACTION_START).putExtra(EXTRA_AFTER_RESTART, afterRestart),
+            )
+        }
+
+        fun stop(context: Context, keepOn: Boolean = false) {
+            context.startService(Intent(context, NovaService::class.java).setAction(ACTION_STOP).putExtra(EXTRA_KEEP_ON, keepOn))
+        }
+
+        /** Starts Nova mode if needed, then a conversation (the on-screen and notification buttons). */
+        fun talk(context: Context) {
+            context.startForegroundService(Intent(context, NovaService::class.java).setAction(ACTION_TALK))
+        }
+
+        fun runTest(context: Context, test: Test, number: String? = null) {
+            context.startService(
+                Intent(context, NovaService::class.java)
+                    .setAction(ACTION_TEST)
+                    .putExtra(EXTRA_TEST, test.name)
+                    .putExtra(EXTRA_NUMBER, number),
+            )
+        }
+
+        /** The running service, so the redial catcher can ask Nova to speak. */
+        @Volatile
+        private var instance: NovaService? = null
+
+        /** A headset redial was caught: Nova greets you instead of the call going out. */
+        fun wake() {
+            val service = instance ?: return
+            service.mainHandler.post { service.greet() }
+        }
+
+        /** The "Hey Nova" setting changed: start or stop listening to match it. */
+        fun refreshWakeWord() {
+            val service = instance ?: return
+            service.mainHandler.post { service.updateWakeListening() }
+        }
+
+        /** The AI keys changed in Settings: give Nova a brain that uses the new ones. */
+        fun refreshAi() {
+            val service = instance ?: return
+            service.mainHandler.post { service.rebuildAssistant() }
+        }
+
+        /** Nova is running but Android gave her no microphone (see onMicBlocked). */
+        @Volatile
+        var micBlocked = false
+            private set
+
+        /** A reminder or timer went off: with a headset connected, Nova says it. */
+        fun remind(text: String) {
+            val service = instance ?: return
+            service.mainHandler.post { service.sayReminder(text) }
+        }
+
+        /** A new voice was chosen in Settings. */
+        fun refreshVoice() {
+            val service = instance ?: return
+            service.mainHandler.post {
+                if (!_running.value) return@post
+                if (NovaVoice.engine(service) != service.ttsEngine) {
+                    service.startVoice() // a different voice engine was chosen
+                } else {
+                    val engine = service.tts
+                    if (engine != null && service.ttsReady) NovaVoice.apply(service, engine)
+                }
+            }
+        }
+
+        /** Called while the app is on screen: if location was just allowed, Nova mode starts using it. */
+        fun refreshForeground() {
+            val service = instance ?: return
+            service.mainHandler.post { service.updateForegroundTypes() }
+        }
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private lateinit var helmet: HeadsetAudio
+    private lateinit var audioManager: AudioManager
+    private var mediaSession: MediaSession? = null
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+    private var ttsStarted = CompletableDeferred<Unit>()
+    private var telephonyCallback: TelephonyCallback? = null
+    private var testJob: Job? = null
+    private var contacts: List<Contact> = emptyList()
+    private var brain: LlmBrain? = null
+    private lateinit var assistant: Assistant
+    private var lastFullGreetingAt = 0L
+    private var wakeListener: WakeWordListener? = null
+    private val weather by lazy { WeatherClient() }
+    private var foregroundTypes = 0
+    private var wakeJob: Job? = null
+    private var asleep: Boolean? = null // null until first decided (just turned on)
+    private var readyJob: Job? = null
+    private var ttsEngine: String? = null
+    private var checkMicAfterRestart = false
+    private var heardSpeech = false // the recognizer heard you speak during the last listen
+    private var askedToReply = false // Nova just read a message and asked "Want to reply?"
+    private var lastAnnounced: String? = null
+    private var lastAnnouncedAt = 0L
+    private var wakeOnHeadset = false // listening for "Hey Nova" through the headset, with its mic link open
+    private var callState = TelephonyManager.CALL_STATE_IDLE
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        instance = this
+        helmet = HeadsetAudio(this)
+        audioManager = getSystemService(AudioManager::class.java)
+        getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(CHANNEL_ID, "Nova mode", NotificationManager.IMPORTANCE_LOW),
+        )
+        rebuildAssistant()
+    }
+
+    /** (Re)creates Nova's brain with the AI keys saved in Settings (none: built-in commands only). */
+    private fun rebuildAssistant() {
+        val providers = NovaSettings.aiProviders(this)
+        brain = providers.takeIf { it.isNotEmpty() }?.let { LlmBrain(ProviderPool(it)) }
+        assistant = Assistant(
+            contacts = { contacts }, ai = brain, sims = ::phoneSims, simMemory = PhoneSimMemory(this), memory = PhoneMemory(this),
+        )
+        EventLog.add("AI", if (providers.isEmpty()) "No AI key saved, so built-in commands only" else "AI: ${providers.joinToString(", then ")}")
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_START -> {
+                // Only after a restart can Android start Nova without the mic; a phone call also silences the mic.
+                checkMicAfterRestart = intent.getBooleanExtra(EXTRA_AFTER_RESTART, false)
+                startRideMode()
+            }
+            ACTION_TALK -> {
+                startRideMode()
+                if (_running.value) greet()
+            }
+            ACTION_STOP -> {
+                if (!intent.getBooleanExtra(EXTRA_KEEP_ON, false)) NovaSettings.setNovaOn(this, false) // you turned her off
+                stopRideMode()
+            }
+            ACTION_TEST -> {
+                val name = intent.getStringExtra(EXTRA_TEST)
+                val test = Test.entries.firstOrNull { it.name == name }
+                if (!_running.value) {
+                    EventLog.add("TEST", "Start Nova mode first")
+                    stopSelf()
+                } else if (test != null) {
+                    runTest(test, intent.getStringExtra(EXTRA_NUMBER))
+                }
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        if (_running.value) stopRideMode()
+        instance = null
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    // ---- Nova mode ----
+
+    private fun startRideMode() {
+        // Once running, keep the same types: Android may refuse new ones while the phone is locked.
+        val types = if (_running.value && foregroundTypes != 0) foregroundTypes else wantedForegroundTypes()
+        val mic = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        if (!goForeground(types) && (types == mic || !goForeground(mic))) {
+            EventLog.add("NOVA", "Couldn't start Nova mode")
+            if (!_running.value) stopSelf()
+            return
+        }
+        if (_running.value) return
+        _running.value = true
+        EventLog.add("NOVA", "Nova mode on. You can lock the phone now.")
+        NovaSettings.setNovaOn(this, true)
+        micBlocked = false
+        EventLog.add("AUDIO", "Headsets: " + helmet.connectedHeadsets().joinToString().ifEmpty { "none connected" })
+        EventLog.add("AUDIO", "Mic link targets: " + helmet.micLinkTargets().joinToString().ifEmpty { "none" })
+        setUpMediaSession()
+        watchCalls()
+        audioManager.registerAudioDeviceCallback(headsetWatcher, mainHandler)
+        audioManager.registerAudioPlaybackCallback(musicWatcher, mainHandler)
+        MediaWatch.start(applicationContext)
+        MessageInbox.onNew = { message -> onNewMessage(message) }
+        scope.launch {
+            contacts = withContext(Dispatchers.IO) { PhoneContacts.load(this@NovaService) }
+            EventLog.add("NOVA", "Contacts loaded: ${contacts.size}")
+            EventLog.add("CALL", "SIM cards: ${phoneSims()}")
+        }
+        startVoice()
+        updateWakeListening()
+    }
+
+    /** Starts the voice engine chosen in Settings (Google's if none was chosen). */
+    private fun startVoice() {
+        tts?.shutdown()
+        ttsReady = false
+        ttsStarted = CompletableDeferred()
+        val engine = NovaVoice.engine(this)
+        ttsEngine = engine
+        tts = TextToSpeech(this, { status ->
+            ttsReady = status == TextToSpeech.SUCCESS
+            if (ttsReady) tts?.let { NovaVoice.apply(this, it) }
+            ttsStarted.complete(Unit)
+            EventLog.add(
+                "VOICE",
+                if (ttsReady) "Voice engine ready (${engine ?: "phone default"})" else "Voice engine failed to start ($status)",
+            )
+        }, engine)
+    }
+
+    /** The microphone, plus location once it's allowed, so the weather works with the phone locked. */
+    private fun wantedForegroundTypes(): Int {
+        val mic = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        return if (PhoneLocation.hasPermission(this)) mic or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else mic
+    }
+
+    /** Puts Nova mode in the foreground with [types]; false if Android refused. */
+    private fun goForeground(types: Int): Boolean = try {
+        startForeground(NOTIFICATION_ID, buildNotification(), types)
+        foregroundTypes = types
+        true
+    } catch (e: Exception) {
+        EventLog.add("NOVA", "Android refused Nova mode (types $types): ${e.message}")
+        false
+    }
+
+    /** Location was allowed while Nova mode was on: start using it (the app is on screen, so Android allows it). */
+    private fun updateForegroundTypes() {
+        if (!_running.value) return
+        val wanted = wantedForegroundTypes()
+        if (wanted != foregroundTypes && goForeground(wanted)) {
+            EventLog.add("NOVA", "Nova mode can now use your location for the weather")
+        }
+    }
+
+    /** Listens for "Hey Nova" while Nova mode is on and the setting allows it, except during a conversation. */
+    private fun updateWakeListening() {
+        wakeJob?.cancel()
+        if (!_running.value || !NovaSettings.wakeWord(this)) {
+            stopWakeListening()
+            return
+        }
+        if (testJob?.isActive == true) return // a conversation or test has the mic; it calls this again when done
+        // Asleep: with no headset connected, Nova doesn't use the mic at all (saves battery). She stays
+        // on, so she wakes up by herself when the helmet or earbuds connect.
+        val sleep = NovaSettings.sleepWithoutHeadset(this) && helmet.connectedHeadsets().isEmpty()
+        if (sleep) {
+            stopWakeListening()
+            setAsleep(true)
+            return
+        }
+        if (setAsleep(false)) {
+            // Its own job, so a second headset event (music and call audio connect separately) can't cut it off.
+            readyJob = scope.launch { withAudioFocus(callAudio = false) { say("SuperNova is ready.") } }
+        }
+        wakeJob = scope.launch {
+            readyJob?.join() // open the headset mic only after she has spoken
+            // Smart mode: the headset mic only while no music plays, because an open headset mic
+            // turns music into phone-call quality. During music the phone's mic listens instead,
+            // and the headset button still works.
+            val headsetReady = NovaSettings.headsetWake(this@NovaService) && helmet.hasMicLinkTarget() && !inPhoneCall()
+            // Earbuds whose mic is phone-call quality (measured, see Bandwidth): "Hey Nova" can't be
+            // recognised through them, so the phone's own mic listens instead.
+            val narrowband = headsetReady && helmet.micLinkDeviceName()?.let { NovaSettings.isNarrowbandMic(this@NovaService, it) } == true
+            if (narrowband && wakeListener?.isListening != true) {
+                EventLog.add("WAKE", "${helmet.micLinkDeviceName()}'s mic is phone-call quality, so \"Hey Nova\" uses the phone's mic")
+            }
+            val useHeadset = headsetReady && !narrowband && !musicPlaying()
+            if (wakeListener?.isListening == true && useHeadset == wakeOnHeadset) return@launch
+            withContext(Dispatchers.IO) { wakeListener?.stop() }
+            if (useHeadset) {
+                // Music paused by Nova comes back a moment after she finishes, and a call she just
+                // placed shows up a moment later too: wait for those before opening the headset mic.
+                delay(1_500)
+                if (inPhoneCall() || musicPlaying()) return@launch updateWakeListening()
+            } else if (wakeOnHeadset) {
+                helmet.closeMicLink()
+            }
+            if (headsetReady && !narrowband && !useHeadset) EventLog.add("WAKE", "Music is playing, so the headset mic stays off to keep it sounding good")
+            val linked = useHeadset && helmet.openMicLink()
+            wakeOnHeadset = linked
+            val listener = wakeListener
+                ?: WakeWordListener(applicationContext) { phrase -> mainHandler.post { greet(phrase) } }
+                    .also { wakeListener = it }
+                    .also { it.onSilentMic = { mainHandler.post { if (checkMicAfterRestart && !inPhoneCall()) onMicBlocked() } } }
+                    .also {
+                        it.onNarrowband = {
+                            mainHandler.post {
+                                helmet.micLinkDeviceName()?.let { name -> NovaSettings.setNarrowbandMic(this@NovaService, name) }
+                                if (testJob?.isActive != true) {
+                                    stopWakeListening()
+                                    updateWakeListening() // now with the phone's mic
+                                }
+                            }
+                        }
+                    }
+            listener.micName = if (linked) "the headset mic" else "the phone mic"
+            listener.start()
+        }
+    }
+
+    /** Records whether Nova is asleep and shows it in the notification; true if she just woke up or was just turned on. */
+    private fun setAsleep(value: Boolean): Boolean {
+        if (asleep == value) return false
+        val wasAsleep = asleep
+        asleep = value
+        EventLog.add("NOVA", if (value) "No headset connected: Nova sleeps until one connects" else "Headset connected: Nova is awake")
+        if (_running.value) getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification())
+        return wasAsleep != false && !value // also right after Nova is turned on (null), so you know she's ready
+    }
+
+    /**
+     * The mic only gives silence: Android started Nova (after a restart or update) without mic
+     * access. Opening the app once fixes it, so a notification asks you to tap it.
+     */
+    private fun onMicBlocked() {
+        if (micBlocked) return
+        micBlocked = true
+        EventLog.add("NOVA", "Android started Nova without the microphone. Opening the app once fixes it.")
+        val open = PendingIntent.getActivity(this, 3, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        getSystemService(NotificationManager::class.java).notify(
+            2,
+            Notification.Builder(this, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentTitle("Tap to finish turning Nova on")
+                .setContentText("After a restart, Android needs you to open SuperNova once so Nova can hear you.")
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .build(),
+        )
+    }
+
+    private fun stopWakeListening() {
+        wakeJob?.cancel()
+        wakeListener?.stop()
+        if (wakeOnHeadset) {
+            helmet.closeMicLink()
+            wakeOnHeadset = false
+        }
+    }
+
+    /** True while a music, video or game app is playing sound. */
+    private fun musicPlaying(): Boolean = audioManager.activePlaybackConfigurations.any { it.isMusic() }
+
+    private fun AudioPlaybackConfiguration.isMusic(): Boolean =
+        audioAttributes.usage == AudioAttributes.USAGE_MEDIA || audioAttributes.usage == AudioAttributes.USAGE_GAME
+
+    private var musicWasPlaying = false
+
+    /** Music started or stopped: switch "Hey Nova" between the headset mic and the phone mic. */
+    private val musicWatcher = object : AudioManager.AudioPlaybackCallback() {
+        override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>) {
+            val playing = configs.any { it.isMusic() }
+            if (playing == musicWasPlaying) return
+            musicWasPlaying = playing
+            mainHandler.removeCallbacks(musicChanged)
+            // Switch away from the headset mic quickly when music starts; wait a little when it
+            // stops, so the gap between two songs doesn't flip back and forth.
+            mainHandler.postDelayed(musicChanged, if (playing) 300L else 4_000L)
+        }
+    }
+
+    private val musicChanged = Runnable { if (testJob?.isActive != true) updateWakeListening() }
+
+    /** A real phone call is ringing or going on: the headset's call audio belongs to it. */
+    private fun inPhoneCall(): Boolean =
+        callState != TelephonyManager.CALL_STATE_IDLE ||
+            audioManager.mode == AudioManager.MODE_IN_CALL || audioManager.mode == AudioManager.MODE_RINGTONE
+
+    /** A headset connected or disconnected: listen for "Hey Nova" through the right mic. */
+    private val headsetWatcher = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
+            if (addedDevices.any { it.isBluetooth() }) mainHandler.postDelayed({ updateWakeListening() }, 1_500)
+        }
+
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+            if (removedDevices.any { it.isBluetooth() } && testJob?.isActive != true) {
+                if (wakeOnHeadset) stopWakeListening()
+                mainHandler.postDelayed({ updateWakeListening() }, 500) // may go to sleep: no headset left
+            }
+        }
+
+        private fun AudioDeviceInfo.isBluetooth() =
+            type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                type == AudioDeviceInfo.TYPE_BLE_HEADSET
+    }
+
+    private fun stopRideMode() {
+        testJob?.cancel()
+        testJob = null
+        audioManager.unregisterAudioDeviceCallback(headsetWatcher)
+        MessageInbox.onNew = null
+        MessageInbox.clear()
+        asleep = null
+        audioManager.unregisterAudioPlaybackCallback(musicWatcher)
+        mainHandler.removeCallbacks(musicChanged)
+        stopWakeListening()
+        wakeListener?.release()
+        wakeListener = null
+        mediaSession?.release()
+        mediaSession = null
+        telephonyCallback?.let { getSystemService(TelephonyManager::class.java).unregisterTelephonyCallback(it) }
+        telephonyCallback = null
+        tts?.shutdown()
+        tts = null
+        ttsReady = false
+        helmet.closeMicLink()
+        if (_running.value) EventLog.add("NOVA", "Nova mode off")
+        _running.value = false
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun buildNotification(): Notification {
+        val open = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
+        )
+        val stop = PendingIntent.getService(
+            this, 1, Intent(this, NovaService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE,
+        )
+        val talk = PendingIntent.getForegroundService(
+            this, 2, Intent(this, NovaService::class.java).setAction(ACTION_TALK), PendingIntent.FLAG_IMMUTABLE,
+        )
+        return Notification.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("Nova is on")
+            .setContentText(
+                if (asleep == true) "Asleep until your headset connects. Tap Talk to Nova to use her now."
+                else "Say \"Hey Nova\", or tap Talk to Nova",
+            )
+            .setContentIntent(open)
+            .setOngoing(true)
+            .addAction(
+                Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_notification), "Talk to Nova", talk)
+                    .build(),
+            )
+            .addAction(
+                Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_notification), "Stop", stop)
+                    .build(),
+            )
+            .build()
+    }
+
+    // ---- What the phone receives: headset buttons and calls ----
+
+    private fun setUpMediaSession() {
+        val session = MediaSession(this, "SuperNovaLab")
+        session.setCallback(object : MediaSession.Callback() {
+            override fun onMediaButtonEvent(mediaButtonIntent: Intent): Boolean {
+                val event = IntentCompat.getParcelableExtra(mediaButtonIntent, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
+                if (event != null) logButton(event)
+                return true
+            }
+        }, mainHandler)
+        session.setPlaybackState(
+            PlaybackState.Builder()
+                .setActions(
+                    PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or
+                        PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS,
+                )
+                .setState(PlaybackState.STATE_PAUSED, 0L, 1f)
+                .build(),
+        )
+        session.isActive = false // only the "Send button presses to this app" test turns it on
+        mediaSession = session
+    }
+
+    private fun logButton(event: KeyEvent) {
+        val key = KeyEvent.keyCodeToString(event.keyCode).removePrefix("KEYCODE_")
+        when {
+            event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 -> EventLog.add("BUTTON", "$key pressed")
+            event.action == KeyEvent.ACTION_DOWN -> EventLog.add("BUTTON", "$key held (repeat ${event.repeatCount})")
+            event.isLongPress -> EventLog.add("BUTTON", "$key long press")
+        }
+    }
+
+    private fun watchCalls() {
+        if (checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
+            EventLog.add("CALL", "Can't watch calls without the Phone permission")
+            return
+        }
+        val callback = object : TelephonyCallback(), TelephonyCallback.CallStateListener {
+            override fun onCallStateChanged(state: Int) {
+                val wasIdle = callState == TelephonyManager.CALL_STATE_IDLE
+                callState = state
+                // A real call needs the headset's call audio: switch "Hey Nova" to the phone mic until it ends.
+                if (wakeOnHeadset && state != TelephonyManager.CALL_STATE_IDLE && testJob?.isActive != true) {
+                    stopWakeListening()
+                    updateWakeListening()
+                } else if (!wasIdle && state == TelephonyManager.CALL_STATE_IDLE) {
+                    mainHandler.postDelayed({ updateWakeListening() }, 1_500)
+                }
+                EventLog.add(
+                    "CALL",
+                    when (state) {
+                        TelephonyManager.CALL_STATE_IDLE -> "No call"
+                        TelephonyManager.CALL_STATE_RINGING -> "Phone is ringing"
+                        TelephonyManager.CALL_STATE_OFFHOOK -> "Call in progress (or dialling)"
+                        else -> "Call state $state"
+                    },
+                )
+            }
+        }
+        try {
+            getSystemService(TelephonyManager::class.java).registerTelephonyCallback(mainExecutor, callback)
+            telephonyCallback = callback
+        } catch (e: SecurityException) {
+            EventLog.add("CALL", "Can't watch calls: ${e.message}")
+        }
+    }
+
+    // ---- Tests ----
+
+    private fun runTest(test: Test, number: String?) {
+        if (testJob?.isActive == true) {
+            EventLog.add("TEST", "Wait: another test is still running")
+            return
+        }
+        wakeJob?.cancel()
+        testJob = scope.launch {
+            withContext(Dispatchers.IO) { wakeListener?.stop() } // tests need the mic
+            if (wakeOnHeadset) {
+                helmet.closeMicLink()
+                wakeOnHeadset = false
+            }
+            if (test.countdown) {
+                EventLog.add("TEST", "${test.label} starts in 10 seconds. Lock the phone now if you want to test that.")
+                delay(COUNTDOWN_MS)
+                Beeper.beep()
+                delay(400)
+            }
+            EventLog.add("TEST", "${test.label}: started")
+            when (test) {
+                Test.RECORD -> testRecording()
+                Test.MIC_LINK -> testMicLink()
+                Test.SPEECH -> testSpeech()
+                Test.VOICE_MEDIA -> testVoice(throughMicLink = false)
+                Test.VOICE_CALL -> testVoice(throughMicLink = true)
+                Test.CALL -> testCall(number)
+                Test.TAKE_BUTTONS -> takeMediaButtons()
+            }
+            EventLog.add("TEST", "${test.label}: finished")
+            testJob = null
+            updateWakeListening()
+        }
+    }
+
+    private suspend fun testRecording() {
+        val linked = helmet.openMicLink()
+        try {
+            EventLog.add(
+                "MIC",
+                if (linked) "Say something now (5 seconds)…" else "Using the phone mic instead. Say something now (5 seconds)…",
+            )
+            val recording = helmet.record(seconds = 5)
+            if (recording == null) {
+                EventLog.add("MIC", "Couldn't start recording")
+                return
+            }
+            val silent = if (recording.peakDb <= -90) " (silence: Android may have blocked the mic)" else ""
+            EventLog.add(
+                "MIC",
+                "Recorded from ${recording.source}: peak ${recording.peakDb} dB, average ${recording.averageDb} dB$silent",
+            )
+            val file = File(filesDir, "lab-rec-${fileTime()}.wav")
+            helmet.saveWav(recording, file)
+            EventLog.add("MIC", "Saved ${file.name}. Playing it back…")
+            helmet.play(recording, throughMicLink = linked)
+        } finally {
+            helmet.closeMicLink()
+        }
+    }
+
+    private suspend fun testMicLink() {
+        if (!helmet.openMicLink()) return
+        try {
+            EventLog.add("MIC", "The mic link stays open for 30 seconds. Listen to how your music sounds now.")
+            delay(30_000)
+        } finally {
+            helmet.closeMicLink()
+            EventLog.add("MIC", "Mic link closed. Music should sound normal again.")
+        }
+    }
+
+    private suspend fun testSpeech() {
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            EventLog.add("SPEECH", "This phone has no speech recognizer available")
+            return
+        }
+        helmet.openMicLink()
+        try {
+            EventLog.add("SPEECH", "Say something, for example \"call mom\"")
+            val guesses = withTimeoutOrNull(20_000) { listenOnce() }.orEmpty()
+            EventLog.add(
+                "SPEECH",
+                if (guesses.isEmpty()) "Nothing recognised" else "Heard: ${guesses.joinToString(" | ") { "\"$it\"" }}",
+            )
+        } finally {
+            helmet.closeMicLink()
+        }
+    }
+
+    /**
+     * Listens once and returns the recognizer's guesses, most likely first. The beep plays only once
+     * the recognizer is really listening, so the first word you say isn't lost.
+     */
+    private suspend fun listenOnce(beepStream: Int? = null): List<String> = suspendCancellableCoroutine { cont ->
+        val recognizer = SpeechRecognizer.createSpeechRecognizer(this)
+        var lastPartial: String? = null // the recognizer's guess while you're still speaking
+        heardSpeech = false
+        fun finish(result: List<String>) {
+            recognizer.destroy()
+            if (cont.isActive) cont.resume(result)
+        }
+        recognizer.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {
+                beepStream?.let { Beeper.beep(ToneGenerator.TONE_PROP_BEEP, 120, it) }
+                EventLog.add("SPEECH", "Listening")
+            }
+            override fun onBeginningOfSpeech() {
+                heardSpeech = true
+                EventLog.add("SPEECH", "Hearing speech")
+            }
+            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() {}
+            override fun onError(error: Int) {
+                val rescued = lastPartial?.takeIf { error == SpeechRecognizer.ERROR_NO_MATCH }
+                EventLog.add(
+                    "SPEECH",
+                    "Recognizer error: ${speechErrorName(error)}" + if (rescued != null) " (using its last guess: \"$rescued\")" else "",
+                )
+                finish(listOfNotNull(rescued))
+            }
+            override fun onResults(results: Bundle?) {
+                finish(results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty().filter { it.isNotBlank() })
+            }
+            override fun onPartialResults(partialResults: Bundle?) {
+                val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull { it.isNotBlank() } ?: return
+                if (text == lastPartial) return
+                lastPartial = text
+                // Google waits about 2 seconds of silence before it finishes. When what you've said is
+                // already a complete command Nova knows ("call Ammu") and you pause briefly, finish now.
+                mainHandler.postDelayed({
+                    if (cont.isActive && lastPartial == text && assistant.understandsNow(text)) {
+                        EventLog.add("SPEECH", "Finished early: \"$text\" is a complete command")
+                        recognizer.stopListening()
+                    }
+                }, EARLY_FINISH_MS)
+            }
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+        })
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+            .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+        if (Build.VERSION.SDK_INT >= 33) {
+            intent.putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, recognitionHints())
+        }
+        recognizer.startListening(intent)
+        cont.invokeOnCancellation { mainHandler.post { recognizer.destroy() } }
+    }
+
+    /** Words Nova expects, so the recognizer leans towards them: her commands and your contacts' names. */
+    private fun recognitionHints(): ArrayList<String> = ArrayList(
+        listOf("call", "SIM one", "SIM two", "play", "pause", "next song", "what time is it", "weather", "read it", "reply", "remind me") +
+            contacts.map { it.name }.take(150),
+    )
+
+    private suspend fun testVoice(throughMicLink: Boolean) {
+        val linked = throughMicLink && helmet.openMicLink()
+        if (throughMicLink && !linked) EventLog.add("VOICE", "No mic link; using the music audio instead")
+        val text = if (linked) {
+            "SuperNova is here, speaking through your headset's call audio. How can I help?"
+        } else {
+            "Hey, SuperNova is here. If you can hear me, my voice works. Your music comes back after this."
+        }
+        try {
+            withAudioFocus(linked) { say(text, viaCallAudio = linked) }
+        } finally {
+            helmet.closeMicLink()
+        }
+    }
+
+    /**
+     * Starts a conversation with Nova: after "Hey Nova" ([wakePhrase]), the headset button, or the
+     * Talk to Nova button.
+     */
+    private fun greet(wakePhrase: String? = null, intro: String? = null) {
+        if (testJob?.isActive == true) {
+            if (wakePhrase != null) updateWakeListening()
+            return
+        }
+        wakeJob?.cancel()
+        testJob = scope.launch {
+            _talking.value = true
+            withContext(Dispatchers.IO) { wakeListener?.stop() } // free the mic for the conversation
+            wakeOnHeadset = false // an open headset mic link now belongs to the conversation, which closes it
+            try {
+                conversationTurn(wakePhrase, intro)
+            } finally {
+                _talking.value = false
+                testJob = null
+                updateWakeListening()
+            }
+        }
+    }
+
+    /**
+     * One conversation with Nova on a single connection. Music pauses the moment the button is
+     * pressed, the headset's call audio opens, and Nova greets, listens and answers. She keeps
+     * listening while she's waiting for an answer ("Which one?"). Calls and music commands are
+     * carried out at the end, once the headset's call audio is free again.
+     */
+    private suspend fun conversationTurn(wakePhrase: String? = null, intro: String? = null) {
+        val pressedAt = SystemClock.elapsedRealtime()
+        fun sincePress() = "${SystemClock.elapsedRealtime() - pressedAt} ms after the button"
+        val toCarryOut = mutableListOf<Command>()
+        withAudioFocus(callAudio = true) {
+            val linked = helmet.openMicLink()
+            try {
+                // Nova answers at once with her voice: the day's first greeting, or a quick "Yes?". No beeps:
+                // her voice is the cue, and a beep could cut off the end of what she said.
+                val opening = intro // for example a new message: "Shall I read it?"
+                    ?: greetingFor(wakePhrase).ifEmpty { Nova.shortGreeting(name = yourName()) }
+                // Test: Gemini Live does the whole conversation (voice in, voice out). It connects while
+                // Nova says hello, so it's ready the moment you speak. If it can't connect, the normal
+                // conversation below takes over.
+                val live = if (intro == null && NovaSettings.liveVoice(this@NovaService)) newLiveSession(linked, toCarryOut) else null
+                val liveReady = live?.let { session -> scope.async { session.connect() } }
+                say(opening, viaCallAudio = linked)
+                if (live != null && liveReady != null) {
+                    if (liveReady.await()) {
+                        liveSession = live
+                        try {
+                            live.converse()
+                        } finally {
+                            liveSession = null
+                        }
+                        return@withAudioFocus
+                    }
+                    live.cancel()
+                }
+                // Nova keeps listening after each answer, so you can carry on without "Hey Nova" again.
+                var needAnswer = true // right after the greeting she's waiting for your request
+                var askedQuestion = intro != null // she asked something only you can answer ("Which SIM?")
+                var missed = false
+                for (round in 1..MAX_ROUNDS) {
+                    delay(SPEECH_TAIL_MS) // Bluetooth plays her last word a moment after the voice engine is done
+                    EventLog.add("SPEECH", "Starting to listen through the ${if (linked) "headset" else "phone"} mic, ${sincePress()}")
+                    val guesses = withTimeoutOrNull(if (needAnswer) 12_000 else 9_000) { listenOnce(null) }.orEmpty()
+                    // "Emergency! Shall I …?" with no answer: you may not be able to speak, so she goes ahead.
+                    val unanswered = if (guesses.isEmpty()) assistant.silenceMeansYes() else null
+                    if (unanswered != null) {
+                        EventLog.add("SOS", "No answer to the emergency question, so Nova goes ahead")
+                        say(answerFor(NovaReply("", listOf(unanswered)), toCarryOut), viaCallAudio = linked)
+                        break
+                    }
+                    if (guesses.isEmpty()) {
+                        // Wind and engine noise in a helmet sound like speech to the recognizer, so silence
+                        // or noise just ends the conversation quietly. Only when Nova asked you something
+                        // ("Which SIM?") does she ask once more.
+                        if (askedQuestion && !missed) {
+                            missed = true
+                            say("Sorry?", viaCallAudio = linked)
+                            continue
+                        }
+                        EventLog.add("SPEECH", "Nothing (clear) was said, so the conversation ends quietly")
+                        break
+                    }
+                    val heard = assistant.bestGuess(guesses)
+                    val others = guesses.filter { it != heard }
+                    EventLog.add(
+                        "SPEECH",
+                        "Heard: \"$heard\", ${sincePress()}" + if (others.isEmpty()) "" else " (other guesses: ${others.joinToString(" | ")})",
+                    )
+                    addChat(fromNova = false, heard)
+                    val (reply, answer) = withPatience(linked, Nova.filler(heard)) {
+                        val reply = assistant.handle(heard)
+                        reply to answerFor(reply, toCarryOut)
+                    }
+                    brain?.takeProblems()?.forEach { EventLog.add("AI", it) }
+                    val answeredBy = brain?.takeAnsweredBy()
+                    answeredBy?.let { EventLog.add("AI", "Answered by $it") }
+                    say(answer, viaCallAudio = linked, via = answeredBy?.name)
+                    if (reply.endsConversation) break
+                    needAnswer = reply.expectsAnswer || askedToReply
+                    askedQuestion = needAnswer
+                    askedToReply = false
+                    missed = false
+                }
+            } finally {
+                helmet.closeMicLink()
+            }
+        }
+        for (command in toCarryOut) {
+            runCatching { carryOut(command) }.onFailure { EventLog.add("NOVA", "Couldn't do $command: ${it.message}") }
+        }
+    }
+
+    /** Your name, if you told Nova ("my name is Rafi"), for her greetings. */
+    private fun yourName(): String? = Facts.name(assistant.memory)
+
+    /** "Good morning Nova" gets a good-morning greeting back; anything else gets [nextGreeting]. */
+    private fun greetingFor(wakePhrase: String?): String {
+        val said = wakePhrase?.let { phrase ->
+            listOf("morning", "afternoon", "evening", "night").firstOrNull { phrase.contains(it, ignoreCase = true) }
+        } ?: return nextGreeting()
+        lastFullGreetingAt = SystemClock.elapsedRealtime()
+        return Nova.greeting(said, LocalTime.now().hour, name = yourName())
+    }
+
+    /**
+     * To be ready instantly, Nova only beeps and listens (""). She greets you once, the first time
+     * you call her each day (remembered across restarts), or every time if you chose that in Settings.
+     */
+    private fun nextGreeting(): String {
+        val today = java.time.LocalDate.now().toString()
+        val prefs = getSharedPreferences("greeting", MODE_PRIVATE)
+        val firstToday = prefs.getString("last_day", null) != today
+        if (!NovaSettings.fullGreeting(this) && !firstToday) return ""
+        prefs.edit().putString("last_day", today).apply()
+        lastFullGreetingAt = SystemClock.elapsedRealtime()
+        return Nova.greeting(null, LocalTime.now().hour, name = yourName())
+    }
+
+    private var liveSession: LiveSession? = null
+
+    /**
+     * Test: a conversation through Gemini Live. Phone actions it asks for go through Nova's usual
+     * code (contacts, SIMs, weather…); calls and music happen after it ends, like in a normal
+     * conversation. Null without a Gemini key (then Nova talks the normal way).
+     */
+    private fun newLiveSession(linked: Boolean, toCarryOut: MutableList<Command>): LiveSession? {
+        val key = NovaSettings.aiKey(this, "Gemini") ?: return null.also { EventLog.add("LIVE", "No Gemini key, so the normal way") }
+        // The language rule comes first: it matters most, and Gemini follows early instructions best.
+        val instructions = """
+            LANGUAGE RULE, MOST IMPORTANT: you speak ONLY English or Bangla (Bengali). Never any other language:
+            no Spanish, Hindi, German or anything else, ever. The user is in Bangladesh and speaks English or
+            Bangla through a noisy helmet microphone, so if their words sound like Spanish, Hindi or another
+            language, they are really English or Bangla that you misheard. Answer in English, or in Bangla only
+            when they clearly spoke a whole Bangla sentence. If you're unsure what they said, say
+            "Sorry, say that again?" in English.
+
+        """.trimIndent() + "\n" + Nova.systemPrompt(java.time.LocalDateTime.now(), assistant.memory.facts()) + """
+
+            You are talking live, by voice, in real time: keep it short, warm and natural, and react like a person.
+            When a phone action returns text (a weather report, messages, a question), say it in your own words.
+            To stop Google Maps directions, call stop_navigation. To call family ("call my mother"), pass the word
+            they used (mother); the phone finds the contact.
+            Weather: just call get_weather; it already knows where the user is, so never ask for their location.
+            Before sending a text, a reply or the user's location, read it back and wait for a clear yes.
+            Don't end the conversation yourself or say goodbye unless the user does; after answering, simply stop
+            and wait. The user ends it by saying bye or thanks, or by staying quiet.
+        """.trimIndent()
+        return LiveSession(
+            key = key,
+            voice = NovaSettings.liveVoiceName(this),
+            instructions = instructions,
+            viaCallAudio = linked,
+            onTool = { name, args -> liveAction(name, args, toCarryOut) },
+            onYouSaid = { addChat(fromNova = false, it) },
+            onNovaSaid = { addChat(fromNova = true, it, via = "Gemini Live") },
+            isGoodbye = { assistant.isGoodbye(it) },
+        )
+    }
+
+    private suspend fun liveAction(name: String, args: kotlinx.serialization.json.JsonObject, toCarryOut: MutableList<Command>): String {
+        val command = com.supernova.brain.ai.Tools.toCommand(name, args) ?: return "Sorry, I can't do that from here yet."
+        // Texts, replies, location and SOS: Gemini already got the user's yes, so don't ask again.
+        val confirmedAlready = command is Command.SendText || command is Command.Reply ||
+            command is Command.ShareLocation || command == Command.Sos
+        val reply = if (confirmedAlready) assistant.runConfirmed(command) else assistant.runCommand(command)
+        if (reply.expectsAnswer) return reply.speech // a question to ask the user, like "Which SIM?"
+        val answer = answerFor(reply, toCarryOut)
+        // Only a call, starting music, directions or an emergency call need the phone's audio, so only those end
+        // the conversation. Reminders, timers, notes, volume or a pause keep it going.
+        val needsAudio = command is Command.Call || command is Command.PlayMusic || command is Command.Navigate ||
+            command == Command.Sos || (command is Command.Media && command.action != MediaAction.PAUSE && command.action != MediaAction.WHAT_IS_PLAYING)
+        if (needsAudio && reply.actions.isNotEmpty()) liveSession?.endAfterThisTurn = true
+        return answer.ifBlank { "Done." }
+    }
+
+    /**
+     * Works out an answer with [work]. If that takes a moment (the AI, or finding where you are for
+     * the weather), Nova says [filler] ("Hmm, let me see…") meanwhile, like a person would.
+     */
+    private suspend fun <T> withPatience(linked: Boolean, filler: String, work: suspend () -> T): T = coroutineScope {
+        val answer = async { work() }
+        if (withTimeoutOrNull(PATIENCE_MS) { answer.join() } == null) say(filler, viaCallAudio = linked)
+        answer.await()
+    }
+
+    /** What Nova says for [reply]. Actions she can already do are queued in [toCarryOut]. */
+    private suspend fun answerFor(reply: NovaReply, toCarryOut: MutableList<Command>): String {
+        val notBuilt = reply.actions.filterNot { canDo(it) || answersRightAway(it) }
+        if (notBuilt.isNotEmpty()) {
+            notBuilt.forEach { EventLog.add("NOVA", "Not built yet: $it") }
+            return "I understood, but this test version can't do that yet."
+        }
+        // Pause right away, while Nova still holds the audio. Pausing after she lets go would
+        // let the music start again for a moment first.
+        val pause = Command.Media(MediaAction.PAUSE)
+        if (pause in reply.actions) {
+            MediaWatch.controllers.firstOrNull()?.transportControls?.pause()
+                ?: EventLog.add("MUSIC", "No music app to pause")
+        }
+        toCarryOut += reply.actions.filter { canDo(it) && it != pause }
+        val parts = listOf(reply.speech) + reply.actions.filter(::answersRightAway).map { answerRightAway(it) }
+        return parts.filter { it.isNotBlank() }.joinToString(" ").ifEmpty { "OK." }
+    }
+
+    private fun canDo(command: Command) =
+        command is Command.Call || command is Command.Volume || command is Command.PlayMusic ||
+            command is Command.SetReminder || command is Command.SetTimer || command is Command.SaveNote ||
+            (command is Command.Media && command.action != MediaAction.WHAT_IS_PLAYING)
+
+    /** Says a reminder in the headset (after any conversation), with a chime first so it stands out. */
+    private fun sayReminder(text: String) {
+        if (!_running.value || helmet.connectedHeadsets().isEmpty()) return // the notification is enough
+        scope.launch {
+            testJob?.join()
+            if (inPhoneCall()) return@launch
+            val viaCall = wakeOnHeadset // the headset mic link is open, so speak through it
+            withAudioFocus(callAudio = viaCall) {
+                Beeper.beep(ToneGenerator.TONE_PROP_ACK, 300, if (viaCall) AudioManager.STREAM_VOICE_CALL else AudioManager.STREAM_MUSIC)
+                delay(400)
+                say(text, viaCallAudio = viaCall)
+            }
+        }
+    }
+
+    /** "You have 2 reminders: at 6 PM: buy fuel, and a timer with 4 minutes left." */
+    private fun listReminders(): String {
+        val list = Reminders.all(this)
+        if (list.isEmpty()) return "You have no reminders or timers."
+        val items = list.take(5).map(Reminders::describe)
+        val joined = if (items.size == 1) items.single() else items.dropLast(1).joinToString(", ") + ", and " + items.last()
+        return if (list.size == 1) "You have one: $joined." else "You have ${list.size}: $joined."
+    }
+
+    private fun cancelReminders(): String = when (val count = Reminders.cancelAll(this)) {
+        0 -> "You don't have any reminders or timers."
+        1 -> "OK, cancelled it."
+        else -> "OK, cancelled all $count."
+    }
+
+    private fun answersRightAway(command: Command) =
+        command == Command.TellBattery || command == Command.Media(MediaAction.WHAT_IS_PLAYING) ||
+            command is Command.Weather || command == Command.ReadMessages || command is Command.Reply ||
+            command == Command.ListReminders || command == Command.CancelReminders ||
+            command is Command.SendText || command is Command.ShareLocation || command is Command.SendBusyReply ||
+            command is Command.Navigate || command is Command.Traffic || command == Command.StopNavigation ||
+            command == Command.ReadNotes || command == Command.DeleteNotes || command is Command.CancelReminder ||
+            command is Command.AddEmergencyContact || command == Command.Sos
+
+    private suspend fun answerRightAway(command: Command): String = when (command) {
+        Command.TellBattery -> {
+            val level = getSystemService(BatteryManager::class.java).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+            "Battery is at $level percent."
+        }
+        is Command.Weather -> weatherReport(command.place)
+        Command.ReadMessages -> readMessages()
+        is Command.Reply -> sendReply(command.text)
+        is Command.SendBusyReply -> sendBusyReply(command.note)
+        Command.ListReminders -> listReminders()
+        is Command.SendText -> sendText(command)
+        is Command.ShareLocation -> shareLocation(command)
+        is Command.Navigate -> startDirections(command.place)
+        Command.StopNavigation -> MediaWatcherService.stopNavigation() ?: "Okay, navigation stopped."
+        is Command.Traffic -> trafficReport(command.place)
+        Command.ReadNotes -> readNotes()
+        Command.DeleteNotes -> {
+            Notes.clear(this)
+            "OK, I've deleted your notes."
+        }
+        is Command.CancelReminder -> {
+            val gone = Reminders.cancelMatching(this, command.about)
+            when (gone.size) {
+                0 -> "I couldn't find a reminder about ${command.about}."
+                1 -> "OK, cancelled: ${gone.single().text}."
+                else -> "OK, cancelled ${gone.size} reminders."
+            }
+        }
+        is Command.AddEmergencyContact -> addEmergencyContact(command)
+        Command.Sos -> emergency()
+        Command.CancelReminders -> cancelReminders()
+        else -> whatIsPlaying()
+    }
+
+    /** Reads new messages aloud (up to 4), then offers to reply to the last one. */
+    private fun readMessages(): String {
+        val messages = MessageInbox.takeUnread()
+        if (messages.isEmpty()) {
+            if (!MediaWatch.hasAccess(this)) return "I can't see your messages yet. Turn on notification access for Nova in Settings."
+            val last = MessageInbox.current ?: return "You have no new messages."
+            return "No new messages. The last one was from ${last.from}: ${last.text}"
+        }
+        // Personal chats first: a busy group shouldn't push them out.
+        val personal = messages.filter { it.group == null }
+        val shown = personal.ifEmpty { messages }.takeLast(4)
+        val parts = mutableListOf<String>()
+        var previousSender: String? = null
+        for (m in shown) {
+            parts += if (m.from == previousSender) m.text.ensureSentence() else "${m.from} says: ${m.text.ensureSentence()}"
+            previousSender = m.from
+        }
+        if (messages.size > shown.size) parts.add(0, "You have ${messages.size} new messages. Here are the latest.")
+        val groupCount = messages.size - personal.size
+        if (personal.isNotEmpty() && groupCount > 0) {
+            val groups = messages.mapNotNull { it.group }.distinct()
+            parts += "Plus $groupCount in ${if (groups.size == 1) groups.single() else "${groups.size} groups"}."
+        }
+        val last = shown.last()
+        MessageInbox.current = last
+        if (last.reply != null) {
+            assistant.offerToReply()
+            askedToReply = true
+            parts += if (last.group == null) "Want to reply, or shall I send your busy message?" else "Want to reply?"
+        }
+        return parts.joinToString(" ")
+    }
+
+    private fun String.ensureSentence() = trim().let { if (it.lastOrNull() in listOf('.', '!', '?')) it else "$it." }
+
+    /**
+     * "Tell them I'm riding": the polite busy message ("Hello! I'm SuperNova, Talha's AI assistant…")
+     * to whoever sent the message Nova just read, through its notification's reply button.
+     */
+    private fun sendBusyReply(note: String?): String {
+        val target = MessageInbox.current ?: return "Who should I send it to? Ask me to read your messages first."
+        if (target.reply == null) return "I can't reply to ${target.appName} messages from here."
+        // A whole group doesn't need to know you're riding; only personal chats get it.
+        if (target.group != null) return "That message was in the ${target.group} group, so I didn't send your busy message there."
+        val text = com.supernova.brain.BusyMessage.text(NovaSettings.busyReplyTemplate(this), yourName(), note)
+        return if (MessageInbox.reply(this, target, text)) {
+            EventLog.add("MESSAGE", "Sent the busy message to ${target.from}")
+            "Done. I told ${target.sender} you're riding and will text back soon."
+        } else {
+            "Sorry, that didn't send. The message may have been dismissed."
+        }
+    }
+
+    /** Replies to the message Nova last read, through its notification's reply button. */
+    private fun sendReply(text: String): String {
+        val target = MessageInbox.current ?: return "I don't know which message to reply to. Ask me to read your messages first."
+        if (target.reply == null) return "I can't reply to ${target.appName} messages from here."
+        return if (MessageInbox.reply(this, target, text)) {
+            EventLog.add("MESSAGE", "Replied to ${target.from}")
+            "Sent to ${target.sender}."
+        } else {
+            "Sorry, that didn't send. The message may have been dismissed."
+        }
+    }
+
+    /**
+     * "Take me to Gulshan": opens Google Maps' turn-by-turn navigation, in motorbike mode, which then
+     * speaks the directions in the headset and picks the fastest route by live traffic.
+     */
+    private fun startDirections(place: String): String {
+        val uri = Uri.parse("google.navigation:q=${Uri.encode(place)}&mode=l") // l = two-wheeler
+        val intent = Intent(Intent.ACTION_VIEW, uri).setPackage(MAPS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (intent.resolveActivity(packageManager) == null) return "I need Google Maps for directions. Install it from the Play Store."
+        // Android only lets an app open another app from the background if it may "display over other apps".
+        if (!android.provider.Settings.canDrawOverlays(this) && !RedialCatcher.appOnScreen) {
+            Reminders.notifyAction(this, "Directions to $place", "Tap to start Google Maps", intent)
+            return "I can't open Google Maps by myself yet. I've put a notification on your phone; tap it to start. " +
+                "To let me do it hands-free, allow display over other apps in Nova's settings."
+        }
+        return runCatching { startActivity(intent) }.fold(
+            onSuccess = {
+                EventLog.add("MAPS", "Started directions to $place")
+                "Starting directions to $place in Google Maps."
+            },
+            onFailure = {
+                EventLog.add("MAPS", "Couldn't open Google Maps: ${it.message}")
+                "Sorry, I couldn't open Google Maps."
+            },
+        )
+    }
+
+    /** "How's the traffic to Uttara?": routes with live traffic from TomTom, then an offer to start directions. */
+    private suspend fun trafficReport(place: String): String {
+        val key = NovaSettings.aiKey(this, NovaSettings.TRAFFIC_SERVICE)
+        if (key == null) {
+            assistant.offerToNavigate(place)
+            askedToReply = true
+            return "I can't compare routes without a free TomTom key in my settings. Google Maps can pick the fastest " +
+                "route for you though. Shall I start directions to $place?"
+        }
+        if (!PhoneLocation.hasPermission(this)) return "I need location access to check the traffic. Allow it on Nova's home screen."
+        val here = PhoneLocation.find(this) ?: return "I couldn't work out where you are right now."
+        val client = TrafficClient(key)
+        return try {
+            val destination = withTimeoutOrNull(15_000) { client.find(place, here.latitude, here.longitude) }
+                ?: return "I couldn't find $place on the map.".also { EventLog.add("TRAFFIC", client.lastProblem ?: "No answer from TomTom") }
+            val routes = withTimeoutOrNull(15_000) { client.routes(here.latitude, here.longitude, destination) }.orEmpty()
+            EventLog.add("TRAFFIC", "${destination.name}: ${routes.joinToString { "${it.seconds / 60} min via ${it.mainRoad}" }}")
+            if (routes.isEmpty()) {
+                EventLog.add("TRAFFIC", client.lastProblem ?: "No routes from TomTom")
+                return "I couldn't get the traffic to $place right now."
+            }
+            assistant.offerToNavigate(place)
+            askedToReply = true
+            TrafficWords.describe(place, routes) + " Shall I start directions?"
+        } catch (e: BadTrafficKey) {
+            "TomTom didn't accept the traffic key. Check it in my settings."
+        } catch (e: IOException) {
+            "I couldn't reach the traffic service. Check your internet connection."
+        }
+    }
+
+    /** Your latest notes, newest first (up to 5). */
+    private fun readNotes(): String {
+        val notes = Notes.all(this)
+        if (notes.isEmpty()) return "You have no notes. Say: take a note, and then what to note."
+        val latest = notes.takeLast(5).asReversed()
+        val intro = if (notes.size == 1) "One note." else if (notes.size > 5) "You have ${notes.size} notes. The latest:" else "${notes.size} notes."
+        return intro + " " + latest.joinToString(" ") { Notes.spoken(it) }
+    }
+
+    private fun addEmergencyContact(command: Command.AddEmergencyContact): String {
+        val number = command.number ?: return "I couldn't find a number for ${command.contact}."
+        return if (EmergencyContacts.add(this, EmergencyContact(command.contact, number))) {
+            "Done. If you say emergency, I'll text ${command.contact} your location" +
+                if (EmergencyContacts.all(this).size == 1) " and call them." else "."
+        } else {
+            "${command.contact} is already one of your emergency contacts."
+        }
+    }
+
+    /**
+     * "Emergency!": texts your location to every emergency contact, then calls the first one as
+     * soon as the conversation lets go of the audio.
+     */
+    private suspend fun emergency(): String {
+        val contacts = EmergencyContacts.all(this)
+        if (contacts.isEmpty()) {
+            return "You haven't set an emergency contact yet, so I can't alert anyone. If you need help now, call 999. " +
+                "To set one, say: add, then their name, as my emergency contact."
+        }
+        val here = if (PhoneLocation.hasPermission(this)) PhoneLocation.find(this, waitMs = 8_000, precise = true) else null
+        val link = here?.let { "https://maps.google.com/?q=%.6f,%.6f".format(Locale.US, it.latitude, it.longitude) }
+        val text = "EMERGENCY: ${yourName() ?: "Your contact"} may need help (sent by their SuperNova assistant). " +
+            (link?.let { "Location: $it" } ?: "Their location wasn't available.")
+        val sent = contacts.filter { Sms.send(this, it.name, it.number, text) }
+        EventLog.add("SOS", "Alerted ${sent.size} of ${contacts.size} emergency contacts" + if (link == null) ", without a location" else "")
+        val first = contacts.first()
+        val conversation = testJob
+        scope.launch {
+            conversation?.join() // after Nova lets go of the headset audio
+            delay(500)
+            val sim = PhoneSimMemory(this@NovaService).simFor(first.name) ?: if (phoneSims().needsChoice) 1 else null
+            placeNovaCall(Command.Call(first.name, sim = sim, number = first.number))
+        }
+        val names = sent.joinToString(" and ") { it.name }
+        return when {
+            sent.isEmpty() -> "I couldn't send the texts. Calling ${first.name} now."
+            link == null -> "I couldn't get your location, but I told $names you need help. Calling ${first.name} now."
+            else -> "Sent your location to $names. Calling ${first.name} now."
+        }
+    }
+
+    /** "Text Karim I'm late": an SMS, after you confirmed it. */
+    private fun sendText(command: Command.SendText): String {
+        val number = command.number ?: return "I couldn't find a number for ${command.contact}."
+        if (!Sms.canSend(this)) return "I need permission to send texts. Allow SMS on Nova's home screen."
+        return if (Sms.send(this, command.contact, number, command.text)) {
+            EventLog.add("SMS", "Texted ${command.contact}")
+            "Sent to ${command.contact}."
+        } else {
+            "Sorry, the text didn't go through."
+        }
+    }
+
+    /** "Send my location to Ammu": a Google Maps link by SMS, so it works on any phone, even without internet. */
+    private suspend fun shareLocation(command: Command.ShareLocation): String {
+        val number = command.number ?: return "I couldn't find a number for ${command.contact}."
+        if (!Sms.canSend(this)) return "I need permission to send texts. Allow SMS on Nova's home screen."
+        if (!PhoneLocation.hasPermission(this)) return "I need location access first. Allow it on Nova's home screen."
+        if (!PhoneLocation.isTurnedOn(this)) return "Your phone's location is turned off, so I can't tell where you are."
+        val here = PhoneLocation.find(this, waitMs = 10_000, precise = true)
+            ?: return "I couldn't get your location right now. Try again in a moment."
+        val link = "https://maps.google.com/?q=%.6f,%.6f".format(Locale.US, here.latitude, here.longitude)
+        val rough = here.accuracy > 500 || !PhoneLocation.hasPrecisePermission(this)
+        val text = "Here's where I am: $link" + if (rough) " (approximate)" else ""
+        if (!Sms.send(this, command.contact, number, text)) return "Sorry, the text didn't go through."
+        EventLog.add("SMS", "Sent location to ${command.contact} (about ${here.accuracy.toInt()} m accurate)")
+        return "Sent your location to ${command.contact}." +
+            if (rough) " It's only approximate. Allow precise location for Nova to make it exact." else ""
+    }
+
+    /** A new message arrived: with a headset on, Nova tells you who it's from and offers to read it. */
+    private fun onNewMessage(message: InMessage) {
+        if (!_running.value || !NovaSettings.announceMessages(this)) return
+        if (helmet.connectedHeadsets().isEmpty() || inPhoneCall() || testJob?.isActive == true) return
+        // Busy groups would never stop: only personal chats are announced. Group messages are read on request.
+        if (message.group != null) return
+        val now = SystemClock.elapsedRealtime()
+        // Several messages in a row from the same chat get one announcement.
+        if (message.from == lastAnnounced && now - lastAnnouncedAt < 90_000) return
+        lastAnnounced = message.from
+        lastAnnouncedAt = now
+        MessageInbox.current = message
+        assistant.offerToRead()
+        greet(intro = "Message from ${message.from}. Shall I read it?")
+    }
+
+    /** Today's weather where you are, or in the place you named, from Open-Meteo (free, no key). */
+    private suspend fun weatherReport(place: String?): String = try {
+        withTimeoutOrNull(15_000) { lookUpWeather(place) } ?: NO_WEATHER
+    } catch (e: IOException) {
+        EventLog.add("WEATHER", "Couldn't reach the weather service: ${e.message}")
+        "I couldn't reach the weather service. Check your internet connection."
+    }
+
+    private suspend fun lookUpWeather(place: String?): String {
+        if (place != null) {
+            val found = weather.findPlace(place) ?: return "Sorry, I couldn't find a place called $place."
+            val today = weather.forecast(found.latitude, found.longitude) ?: return NO_WEATHER
+            EventLog.add("WEATHER", "${found.name}: $today")
+            return WeatherWords.describe(today, found.name)
+        }
+        if (!PhoneLocation.hasPermission(this)) {
+            EventLog.add("WEATHER", "No location permission")
+            return "I need location access to check the weather here. Allow it on Nova's home screen, " +
+                "or ask for a place, like weather in Dhaka."
+        }
+        if (!PhoneLocation.isTurnedOn(this)) {
+            return "Your phone's location is turned off. Turn it on, or ask for a place, like weather in Dhaka."
+        }
+        val here = PhoneLocation.find(this)
+            ?: return "I couldn't work out where you are. Try asking for a place, like weather in Dhaka."
+        EventLog.add(
+            "WEATHER",
+            "Location from ${here.provider}, about ${here.accuracy.toInt()} m accurate, ${PhoneLocation.ageMinutes(here)} min old",
+        )
+        // Rounded to about a kilometre: plenty for the weather, and the service doesn't need more.
+        val today = weather.forecast(round2(here.latitude), round2(here.longitude)) ?: return NO_WEATHER
+        EventLog.add("WEATHER", "Here: $today")
+        return WeatherWords.describe(today)
+    }
+
+    private fun round2(value: Double) = Math.round(value * 100) / 100.0
+
+    private fun whatIsPlaying(): String {
+        val metadata = MediaWatch.controllers.firstOrNull()?.metadata ?: return "Nothing is playing right now."
+        val title = metadata.getString(MediaMetadata.METADATA_KEY_TITLE)?.let(::tidyTitle)
+            ?: return "I can't tell which song this is."
+        val artist = metadata.getString(MediaMetadata.METADATA_KEY_ARTIST)
+            ?.takeIf { it.isNotBlank() && !it.contains("unknown", ignoreCase = true) }
+        return if (artist != null) "This is $title by $artist." else "This is $title."
+    }
+
+    /** Song titles are often file names: "My_Song_[Official_Video](256k)" becomes "My Song". */
+    private fun tidyTitle(raw: String): String =
+        raw.replace('_', ' ').replace(Regex("\\[[^\\]]*\\]|\\([^)]*\\)"), "").replace(Regex("\\s+"), " ").trim()
+
+    private suspend fun carryOut(command: Command) {
+        when (command) {
+            is Command.Call -> placeNovaCall(command)
+            is Command.Volume -> repeat(2) {
+                audioManager.adjustStreamVolume(
+                    AudioManager.STREAM_MUSIC,
+                    if (command.up) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER,
+                    0,
+                )
+            }
+            is Command.Media, is Command.PlayMusic -> {
+                delay(700) // let the music app come back from Nova's pause before telling it what to do
+                val controller = MediaWatch.controllers.firstOrNull()
+                if (controller == null) {
+                    // No music app is open: press the media key, so Android wakes up the last music app.
+                    val key = when (command) {
+                        Command.Media(MediaAction.PAUSE) -> KeyEvent.KEYCODE_MEDIA_PAUSE
+                        Command.Media(MediaAction.NEXT) -> KeyEvent.KEYCODE_MEDIA_NEXT
+                        Command.Media(MediaAction.PREVIOUS) -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+                        else -> KeyEvent.KEYCODE_MEDIA_PLAY
+                    }
+                    audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, key))
+                    audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, key))
+                    EventLog.add("MUSIC", "No music app was open, so I pressed ${KeyEvent.keyCodeToString(key)} for the last one")
+                    return
+                }
+                val controls = controller.transportControls
+                when {
+                    command is Command.PlayMusic -> controls.playFromSearch(command.query, Bundle())
+                    command == Command.Media(MediaAction.PLAY) -> controls.play()
+                    command == Command.Media(MediaAction.PAUSE) -> controls.pause()
+                    command == Command.Media(MediaAction.NEXT) -> controls.skipToNext()
+                    command == Command.Media(MediaAction.PREVIOUS) -> controls.skipToPrevious()
+                    command == Command.Media(MediaAction.RESTART) -> {
+                        controls.seekTo(0)
+                        controls.play()
+                    }
+                }
+                EventLog.add("MUSIC", "Sent $command to ${controller.packageName}")
+            }
+            is Command.SetReminder -> {
+                val at = when (val time = command.time) {
+                    is ReminderTime.InMinutes -> System.currentTimeMillis() + time.minutes * 60_000L
+                    is ReminderTime.At -> reminderMillis(time.hour, time.minute, time.dayOffset)
+                    is ReminderTime.AtClock -> reminderMillis(time.hour, time.minute, 0) // the brain resolves these first
+                }
+                Reminders.add(this, at, command.text, timer = false)
+            }
+            is Command.SaveNote -> Notes.add(this, command.text)
+            is Command.SetTimer -> Reminders.add(
+                this,
+                System.currentTimeMillis() + command.minutes * 60_000L,
+                "Your ${command.minutes} minute timer is done.",
+                timer = true,
+            )
+            else -> Unit
+        }
+    }
+
+    @SuppressLint("MissingPermission") // checked below
+    private fun placeNovaCall(call: Command.Call) {
+        val number = call.number ?: return
+        if (checkSelfPermission(Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) {
+            EventLog.add("CALL", "Needs the Phone permission")
+            return
+        }
+        val telecom = getSystemService(TelecomManager::class.java)
+        val extras = Bundle()
+        call.sim?.let { sim ->
+            val account = simAccount(telecom, sim)
+            if (account != null) {
+                extras.putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, account)
+                EventLog.add("CALL", "Using SIM $sim")
+            } else {
+                EventLog.add("CALL", "SIM $sim not found, so Android chooses")
+            }
+        }
+        RedialCatcher.markOwnCall()
+        try {
+            telecom.placeCall(Uri.fromParts("tel", number, null), extras)
+            EventLog.add("CALL", "Nova is calling ${call.contact}")
+        } catch (e: SecurityException) {
+            EventLog.add("CALL", "Android blocked the call: ${e.message}")
+        }
+    }
+
+    /**
+     * The phone account for SIM slot [sim] (1 or 2), matched by its subscription. This avoids
+     * TelecomManager.getPhoneAccount, which needs an extra permission on Samsung phones.
+     */
+    @SuppressLint("MissingPermission") // READ_PHONE_STATE is granted in Setup
+    private fun simAccount(telecom: TelecomManager, sim: Int): PhoneAccountHandle? {
+        val accounts = runCatching { telecom.callCapablePhoneAccounts }.getOrDefault(emptyList())
+        val subscriptionId = runCatching {
+            getSystemService(SubscriptionManager::class.java).getActiveSubscriptionInfoForSimSlotIndex(sim - 1)?.subscriptionId
+        }.getOrNull()
+        return accounts.firstOrNull { subscriptionId != null && it.id == subscriptionId.toString() }
+            ?: accounts.getOrNull(sim - 1)
+    }
+
+    /** The phone's SIM cards, so Nova can ask which one to use when the phone has no default. */
+    @SuppressLint("MissingPermission") // READ_PHONE_STATE is granted in Setup
+    private fun phoneSims(): Sims {
+        val active = runCatching { getSystemService(SubscriptionManager::class.java).activeSubscriptionInfoList }
+            .getOrNull().orEmpty().sortedBy { it.simSlotIndex }
+        val names = active.map { info ->
+            info.displayName?.toString()?.takeIf { it.isNotBlank() }
+                ?: info.carrierName?.toString()
+                ?: "SIM ${info.simSlotIndex + 1}"
+        }
+        val defaultId = SubscriptionManager.getDefaultVoiceSubscriptionId()
+        val default = active.indexOfFirst { it.subscriptionId == defaultId }.takeIf { it >= 0 }?.plus(1)
+        return Sims(names, default)
+    }
+
+    /** Keeps music apps paused while [block] runs, then lets them continue. */
+    private suspend fun withAudioFocus(callAudio: Boolean, block: suspend () -> Unit) {
+        val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            .setAudioAttributes(speechAttributes(callAudio))
+            .build()
+        val granted = audioManager.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        EventLog.add("VOICE", if (granted) "Music paused" else "Music apps didn't pause")
+        try {
+            block()
+        } finally {
+            audioManager.abandonAudioFocusRequest(focus)
+        }
+    }
+
+    private fun speechAttributes(callAudio: Boolean): AudioAttributes = AudioAttributes.Builder()
+        .setUsage(if (callAudio) AudioAttributes.USAGE_VOICE_COMMUNICATION else AudioAttributes.USAGE_ASSISTANT)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+        .build()
+
+    /** Says [text] with the voice engine; through the headset's call audio when the mic link is open. */
+    private suspend fun say(text: String, viaCallAudio: Boolean = false, via: String? = null) {
+        if (!ttsReady) withTimeoutOrNull(4_000) { ttsStarted.await() } // just after Nova mode starts
+        val engine = tts
+        if (engine == null || !ttsReady) {
+            EventLog.add("VOICE", "The voice engine isn't ready yet")
+            return
+        }
+        engine.setAudioAttributes(speechAttributes(viaCallAudio))
+        EventLog.add("VOICE", "Saying: $text")
+        addChat(fromNova = true, text, via)
+        // Words you taught her to say differently ("Rafi is pronounced Raafee"); the chat shows the normal spelling.
+        val spoken = Facts.forSpeech(assistant.memory, text)
+        val finished = withTimeoutOrNull(20_000) { speak(engine, spoken) } ?: false
+        if (!finished) EventLog.add("VOICE", "The voice didn't finish speaking")
+    }
+
+    private suspend fun speak(engine: TextToSpeech, text: String): Boolean = suspendCancellableCoroutine { cont ->
+        val id = "lab-${System.nanoTime()}"
+        engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) {}
+
+            override fun onDone(utteranceId: String?) {
+                if (utteranceId == id && cont.isActive) cont.resume(true)
+            }
+
+            @Deprecated("Deprecated in Java")
+            override fun onError(utteranceId: String?) {
+                if (utteranceId == id && cont.isActive) cont.resume(false)
+            }
+
+            override fun onError(utteranceId: String?, errorCode: Int) {
+                if (utteranceId == id && cont.isActive) cont.resume(false)
+            }
+        })
+        engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
+    }
+
+    @SuppressLint("MissingPermission") // checked just below
+    private fun testCall(number: String?) {
+        if (number.isNullOrBlank()) {
+            EventLog.add("CALL", "Type a phone number first")
+            return
+        }
+        if (checkSelfPermission(Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) {
+            EventLog.add("CALL", "Needs the Phone permission")
+            return
+        }
+        try {
+            RedialCatcher.markOwnCall()
+            getSystemService(TelecomManager::class.java).placeCall(Uri.fromParts("tel", number.trim(), null), Bundle())
+            EventLog.add("CALL", "Asked Android to call $number")
+        } catch (e: SecurityException) {
+            EventLog.add("CALL", "Android blocked the call: ${e.message}")
+        }
+    }
+
+    /**
+     * Android sends headset buttons to the app that played audio most recently. Playing a short
+     * sound makes this app that app, until your music app starts playing again.
+     */
+    private fun takeMediaButtons() {
+        mediaSession?.isActive = true
+        Beeper.beep(ToneGenerator.TONE_PROP_PROMPT, 150)
+        EventLog.add(
+            "BUTTON",
+            "Button presses now come to this app (until your music app plays again). Press your headset buttons.",
+        )
+    }
+
+    private fun fileTime(): String = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+}

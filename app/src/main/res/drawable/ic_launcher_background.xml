@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SuperNova's icon background: a night sky with a violet glow and a few tiny stars. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="54"
+                android:centerY="50"
+                android:gradientRadius="80">
+                <item android:offset="0" android:color="#FF3B2F8F" />
+                <item android:offset="0.45" android:color="#FF1A1F45" />
+                <item android:offset="1" android:color="#FF0B0E1A" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Tiny background stars -->
+    <path android:fillColor="#CCFFFFFF" android:pathData="M23.1,26a0.9,0.9 0 1,0 1.8,0a0.9,0.9 0 1,0 -1.8,0" />
+    <path android:fillColor="#E6FFFFFF" android:pathData="M82.8,22a1.2,1.2 0 1,0 2.4,0a1.2,1.2 0 1,0 -2.4,0" />
+    <path android:fillColor="#B3FFFFFF" android:pathData="M79.2,85a0.8,0.8 0 1,0 1.6,0a0.8,0.8 0 1,0 -1.6,0" />
+    <path android:fillColor="#CCFFFFFF" android:pathData="M27,81a1,1 0 1,0 2,0a1,1 0 1,0 -2,0" />
+    <path android:fillColor="#99FFFFFF" android:pathData="M89.3,62a0.7,0.7 0 1,0 1.4,0a0.7,0.7 0 1,0 -1.4,0" />
+    <path android:fillColor="#99FFFFFF" android:pathData="M15.4,57a0.6,0.6 0 1,0 1.2,0a0.6,0.6 0 1,0 -1.2,0" />
+    <path android:fillColor="#B3FF7AC6" android:pathData="M70.2,16a0.8,0.8 0 1,0 1.6,0a0.8,0.8 0 1,0 -1.6,0" />
+    <path android:fillColor="#B34FD1FF" android:pathData="M35.3,92a0.7,0.7 0 1,0 1.4,0a0.7,0.7 0 1,0 -1.4,0" />
+</vector>

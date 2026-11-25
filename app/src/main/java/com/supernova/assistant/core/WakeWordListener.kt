@@ -1,0 +1,227 @@
+package com.supernova.assistant.core
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import com.k2fsa.sherpa.onnx.FeatureConfig
+import com.k2fsa.sherpa.onnx.KeywordSpotter
+import com.k2fsa.sherpa.onnx.KeywordSpotterConfig
+import com.k2fsa.sherpa.onnx.OnlineModelConfig
+import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
+
+/**
+ * Listens through the phone's own mic for "Hey Nova" and the other wake phrases in
+ * assets/kws/keywords.txt. It runs fully offline on the phone (sherpa-onnx), so no audio leaves
+ * it. When it hears a phrase, it stops, frees the mic, and calls [onWake] with the phrase
+ * (for example "GOOD_MORNING_NOVA").
+ */
+class WakeWordListener(private val context: Context, private val onWake: (String) -> Unit) {
+    private var spotter: KeywordSpotter? = null
+    private var thread: Thread? = null
+
+    @Volatile
+    private var listening = false
+
+    /** Which mic the recording comes from, for the log ("the phone mic" or "the headset mic"). */
+    @Volatile
+    var micName = "the phone mic"
+
+    val isListening: Boolean get() = listening
+
+    /** Called (once) if the mic only gives silence: Android started Nova without mic access. */
+    @Volatile
+    var onSilentMic: (() -> Unit)? = null
+
+    /** Called (once) when the headset's mic turns out to be phone-call quality, which "Hey Nova" can't use. */
+    @Volatile
+    var onNarrowband: (() -> Unit)? = null
+
+    fun start() {
+        if (listening) return
+        listening = true
+        thread = Thread(::listen, "nova-wake-word").apply { start() }
+    }
+
+    /** Stops listening and waits until the mic is free. */
+    fun stop() {
+        listening = false
+        thread?.let { if (it !== Thread.currentThread()) it.join(2_000) }
+        thread = null
+    }
+
+    fun release() {
+        stop()
+        spotter?.release()
+        spotter = null
+    }
+
+    @SuppressLint("MissingPermission") // Nova mode only runs once the mic permission is granted
+    private fun listen() {
+        val kws = try {
+            spotter ?: KeywordSpotter(context.assets, config()).also { spotter = it }
+        } catch (e: Throwable) {
+            EventLog.add("WAKE", "Couldn't load the wake-word engine: ${e.message}")
+            listening = false
+            return
+        }
+        val headset = micName.contains("headset")
+        // The same settings for the phone and the headset: tested on a real helmet recording, a bigger
+        // "boost" (2.0 or more) made the detector miss "Hey Nova" completely.
+        val stream = kws.createStream("")
+        val minBuffer = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        // Phone mic: VOICE_COMMUNICATION turns on the phone's call-style processing, so the echo
+        // canceller can remove music from the speaker. Headset: the helmet already cleans up its own
+        // mic, and the phone's call processing on top can distort the voice, so use the plain speech source.
+        val recorder = AudioRecord(
+            if (headset) MediaRecorder.AudioSource.VOICE_RECOGNITION else MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+            SAMPLE_RATE,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+            maxOf(minBuffer, SAMPLE_RATE),
+        )
+        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+            EventLog.add("WAKE", "Couldn't open $micName for \"Hey Nova\"")
+            recorder.release()
+            stream.release()
+            listening = false
+            return
+        }
+        val echoCanceller = if (!headset && AcousticEchoCanceler.isAvailable()) {
+            AcousticEchoCanceler.create(recorder.audioSessionId)?.apply { enabled = true }
+        } else {
+            null
+        }
+        val chunk = ShortArray(SAMPLE_RATE / 10) // 100 ms of audio at a time
+        var heard: String? = null
+        var micChecked = false
+        var recentPeak = 1
+        var loudest = 0
+        var samplesSeen = 0
+        val recent = ShortArray(SAMPLE_RATE * 10) // the last 10 seconds, saved for checking what the detector heard
+        var recentAt = 0
+        var recentFull = false
+        var levelPeak = 0
+        var levelSum = 0.0
+        var levelCount = 0
+        val quality = if (headset) com.supernova.brain.audio.Bandwidth() else null
+        recorder.startRecording()
+        EventLog.add(
+            "WAKE",
+            "Listening for \"Hey Nova\" through $micName" +
+                if (echoCanceller?.enabled == true) " (echo cancelling on)" else " (no echo cancelling on this phone)",
+        )
+        try {
+            while (listening && heard == null) {
+                val read = recorder.read(chunk, 0, chunk.size)
+                if (read <= 0) continue
+                for (i in 0 until read) {
+                    recent[recentAt] = chunk[i]
+                    recentAt = (recentAt + 1) % recent.size
+                    if (recentAt == 0) recentFull = true
+                    val v = kotlin.math.abs(chunk[i].toInt())
+                    levelPeak = maxOf(levelPeak, v)
+                    levelSum += v.toDouble() * v
+                }
+                levelCount += read
+                // Through a headset: is its mic full quality? Phone-call quality can't be recognised (see Bandwidth).
+                if (quality != null && !quality.decided) {
+                    quality.add(chunk, read)
+                    if (quality.decided) {
+                        EventLog.add("WAKE", "Headset mic quality: ${"%.3f".format(quality.highShare * 100)} % above 4 kHz (${if (quality.narrowband) "phone-call quality" else "full quality"})")
+                        if (quality.narrowband) onNarrowband?.invoke()
+                    }
+                }
+                if (levelCount >= SAMPLE_RATE * 20) { // every 20 seconds: how loud the mic is
+                    EventLog.add("WAKE", "Mic level: peak ${dbfs(levelPeak.toDouble())} dB, average ${dbfs(kotlin.math.sqrt(levelSum / levelCount))} dB")
+                    // Loud speech but no "Hey Nova" in these 20 s: keep the last 10 s, to check what was missed.
+                    if (dbfs(levelPeak.toDouble()) > -35) saveRecent(recent, recentAt, recentFull)
+                    levelPeak = 0; levelSum = 0.0; levelCount = 0
+                }
+                if (!micChecked) {
+                    for (i in 0 until read) loudest = maxOf(loudest, kotlin.math.abs(chunk[i].toInt()))
+                    samplesSeen += read
+                    if (samplesSeen >= SAMPLE_RATE * 3) {
+                        micChecked = true
+                        if (loudest == 0) onSilentMic?.invoke() // 3 seconds of perfect silence: the mic is blocked
+                    }
+                }
+                // Headset audio is often quiet: raise it towards a steady level (at most 6 times louder).
+                var peak = 1
+                for (i in 0 until read) peak = maxOf(peak, kotlin.math.abs(chunk[i].toInt()))
+                recentPeak = maxOf(peak, (recentPeak * 0.98).toInt())
+                val gain = if (headset) (12_000f / recentPeak).coerceIn(1f, 6f) else 1f
+                stream.acceptWaveform(FloatArray(read) { (chunk[it] * gain / 32768f).coerceIn(-1f, 1f) }, SAMPLE_RATE)
+                while (heard == null && kws.isReady(stream)) {
+                    kws.decode(stream)
+                    val keyword = kws.getResult(stream).keyword
+                    if (keyword.isNotBlank()) {
+                        kws.reset(stream)
+                        heard = keyword
+                    }
+                }
+            }
+        } finally {
+            echoCanceller?.release()
+            saveRecent(recent, recentAt, recentFull)
+            recorder.stop()
+            recorder.release()
+            stream.release()
+        }
+        listening = false
+        heard?.let { phrase ->
+            EventLog.add("WAKE", "Heard \"${phrase.replace('_', ' ').lowercase()}\"")
+            onWake(phrase)
+        }
+    }
+
+    private fun dbfs(value: Double): Int = if (value < 1) -96 else (20 * kotlin.math.log10(value / 32768)).toInt()
+
+    /**
+     * Saves the last 10 seconds the detector heard as files/wake-last.wav, so a missed "Hey Nova"
+     * can be checked: was it loud enough, was the audio clear?
+     */
+    private fun saveRecent(recent: ShortArray, at: Int, full: Boolean) {
+        runCatching {
+            val samples = if (full) recent.copyOfRange(at, recent.size) + recent.copyOfRange(0, at) else recent.copyOfRange(0, at)
+            if (samples.isEmpty()) return
+            val data = java.nio.ByteBuffer.allocate(44 + samples.size * 2).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            data.put("RIFF".toByteArray()).putInt(36 + samples.size * 2).put("WAVEfmt ".toByteArray())
+            data.putInt(16).putShort(1).putShort(1).putInt(SAMPLE_RATE).putInt(SAMPLE_RATE * 2).putShort(2).putShort(16)
+            data.put("data".toByteArray()).putInt(samples.size * 2)
+            samples.forEach { data.putShort(it) }
+            java.io.File(context.filesDir, "wake-last.wav").writeBytes(data.array())
+        }
+    }
+
+    private fun config() = KeywordSpotterConfig().apply {
+        featConfig = FeatureConfig().apply {
+            sampleRate = SAMPLE_RATE
+            featureDim = 80
+        }
+        modelConfig = OnlineModelConfig().apply {
+            // The same model files sherpa-onnx's own Android demo uses with this version. (The
+            // "mobile" variant crashed the engine with a frame-size mismatch.)
+            transducer = OnlineTransducerModelConfig().apply {
+                encoder = "kws/encoder-epoch-12-avg-2-chunk-16-left-64.onnx"
+                decoder = "kws/decoder-epoch-12-avg-2-chunk-16-left-64.onnx"
+                joiner = "kws/joiner-epoch-12-avg-2-chunk-16-left-64.onnx"
+            }
+            tokens = "kws/tokens.txt"
+            modelType = "zipformer2"
+            numThreads = 1
+            provider = "cpu"
+        }
+        keywordsFile = "kws/keywords.txt"
+        keywordsScore = 1.5f
+        keywordsThreshold = 0.25f
+        numTrailingBlanks = 1
+        maxActivePaths = 4
+    }
+
+    private companion object {
+        const val SAMPLE_RATE = 16_000
+    }
+}
