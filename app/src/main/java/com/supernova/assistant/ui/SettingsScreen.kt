@@ -110,10 +110,21 @@ fun SettingsScreen(status: SetupStatus, actions: NovaActions, onBack: () -> Unit
                     SwitchRow("Ride briefing when the headset connects", status.rideBriefing, actions.setRideBriefing)
                     Hint(
                         "When your helmet or earbuds connect (at most every 2 hours), Nova tells you in a few sentences what " +
-                            "matters: the weather and rain coming, missed calls, new messages, your next reminder, and low battery.",
+                            "matters: the weather and rain coming, missed calls, new messages, your next calendar event and reminder, " +
+                            "and low battery.",
                     )
                     SwitchRow("Heads-ups while riding", status.headsUps, actions.setHeadsUps)
-                    Hint("With a headset connected, Nova tells you by herself when rain is likely within the hour, and when the phone's battery drops to 15 %. Once each, never in the middle of a conversation.")
+                    Hint(
+                        "With a headset connected, Nova tells you by herself when rain is likely within the hour, when an event " +
+                            "on your calendar starts within 15 minutes, and when the phone's battery drops to 15 %. Once each, " +
+                            "never in the middle of a conversation.",
+                    )
+                    SwitchRow("Record ride motion", status.rideRecorder, actions.setRideRecorder)
+                    Hint(
+                        "While a headset is connected, Nova notes once a second how the phone moves (bumps, hard braking, falls) " +
+                            "and your speed when Maps knows it, but never where you are. It stays on the phone for a week, to build " +
+                            "crash detection from real rides later. It never alerts anyone.",
+                    )
                     SwitchRow("Always use the full greeting", status.fullGreeting, actions.setFullGreeting)
                     Hint("When off, Nova greets you once a day, the first time you call her. The rest of the time she just beeps and listens, so she's ready instantly.")
                 }

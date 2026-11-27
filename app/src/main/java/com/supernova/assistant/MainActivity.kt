@@ -218,6 +218,11 @@ class MainActivity : ComponentActivity() {
                 NovaSettings.setHeadsUps(this, on)
                 refresh()
             },
+            setRideRecorder = { on ->
+                NovaSettings.setRideRecorder(this, on)
+                NovaService.refreshRideRecorder()
+                refresh()
+            },
             chooseVoiceStyle = { style ->
                 NovaSettings.setVoiceStyle(this, style)
                 NovaService.refreshVoice()
@@ -322,6 +327,7 @@ class MainActivity : ComponentActivity() {
         announceCalls = NovaSettings.announceCalls(this),
         rideBriefing = NovaSettings.rideBriefing(this),
         headsUps = NovaSettings.headsUps(this),
+        rideRecorder = NovaSettings.rideRecorder(this),
         busyReplyTemplate = NovaSettings.busyReplyTemplate(this) ?: com.supernova.brain.BusyMessage.DEFAULT_TEMPLATE,
         busyReplyPreview = com.supernova.brain.BusyMessage.text(NovaSettings.busyReplyTemplate(this), com.supernova.brain.Facts.name(PhoneMemory(this))),
         liveVoice = NovaSettings.liveVoice(this),

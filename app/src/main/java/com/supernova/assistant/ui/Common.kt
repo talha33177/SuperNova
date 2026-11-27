@@ -20,6 +20,7 @@ data class SetupStatus(
     val announceCalls: Boolean,
     val rideBriefing: Boolean,
     val headsUps: Boolean,
+    val rideRecorder: Boolean,
     /** Your busy-message wording ({name} = your name), and how it reads now. */
     val busyReplyTemplate: String,
     val busyReplyPreview: String,
@@ -64,6 +65,7 @@ class NovaActions(
     val setAnnounceCalls: (Boolean) -> Unit,
     val setRideBriefing: (Boolean) -> Unit,
     val setHeadsUps: (Boolean) -> Unit,
+    val setRideRecorder: (Boolean) -> Unit,
     /** Saves your busy-message wording; null puts back the default. */
     val saveBusyReply: (String?) -> Unit,
     val setLiveVoice: (Boolean) -> Unit,

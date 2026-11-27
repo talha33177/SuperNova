@@ -268,6 +268,12 @@ class NovaService : Service() {
             val service = instance ?: return
             service.mainHandler.post { service.updateForegroundTypes() }
         }
+
+        /** "Record ride motion" was switched on or off in Settings. */
+        fun refreshRideRecorder() {
+            val service = instance ?: return
+            service.mainHandler.post { service.updateRideRecorder() }
+        }
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -558,6 +564,15 @@ class NovaService : Service() {
         writeDiary() // any finished day not written yet
         lastWeatherCheckAt = System.currentTimeMillis() // the ride briefing has just covered the weather
         mainHandler.postDelayed(rideWatch, RIDE_WATCH_MS)
+        updateRideRecorder()
+    }
+
+    private val rideRecorder by lazy { RideRecorder(applicationContext) }
+
+    /** Records the ride's motion while Nova is on and a headset is connected (see RideRecorder). Never alerts. */
+    private fun updateRideRecorder() {
+        val riding = _running.value && NovaSettings.rideRecorder(this) && helmet.connectedHeadsets().isNotEmpty()
+        if (riding) rideRecorder.start() else rideRecorder.stop()
     }
 
     /** Starts the voice engine chosen in Settings (Google's if none was chosen). */
@@ -868,6 +883,7 @@ class NovaService : Service() {
     private val rideWatch = object : Runnable {
         override fun run() {
             mainHandler.postDelayed(this, RIDE_WATCH_MS)
+            updateRideRecorder() // in case a headset change was missed
             checkHeadsUps()
         }
     }
@@ -967,6 +983,7 @@ class NovaService : Service() {
                     // Already awake: the ride briefing, if it's due. Asleep: waking up says it (updateWakeListening).
                     if (asleep == false) greetHeadset(waking = false)
                     updateWakeListening()
+                    updateRideRecorder()
                 }, 1_500)
             }
         }
@@ -974,7 +991,10 @@ class NovaService : Service() {
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
             if (removedDevices.any { it.isBluetooth() } && testJob?.isActive != true) {
                 if (wakeOnHeadset) stopWakeListening()
-                mainHandler.postDelayed({ updateWakeListening() }, 500) // may go to sleep: no headset left
+                mainHandler.postDelayed({
+                    updateWakeListening() // may go to sleep: no headset left
+                    updateRideRecorder()
+                }, 500)
             }
         }
 
@@ -998,6 +1018,7 @@ class NovaService : Service() {
         mainHandler.removeCallbacks(musicChanged)
         mainHandler.removeCallbacks(wakeCheck)
         mainHandler.removeCallbacks(rideWatch)
+        rideRecorder.stop()
         wakeStatus = null
         lastWakeWhy = null
         stopWakeListening()
