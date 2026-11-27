@@ -14,11 +14,14 @@ Everything runs on free services: no paid APIs, no server, no hosting.
 - **Talk naturally**: Gemini Live (Google's real-time voice AI) for fast, human-sounding
   conversation, with the normal speech recognizer + AI + voice engine as an automatic fallback.
 - **Calls**: by name, family word ("call my mother") or relationship you taught her ("my boss");
-  asks which SIM on dual-SIM phones and remembers it.
+  asks which SIM on dual-SIM phones and remembers it. Says who's calling, offers to call back or
+  text your busy message after a missed call, and answers "who called?".
+- **Chat**: type to Nova on the phone; conversations are saved on the phone, so she remembers them.
 - **Music**: play, pause, next, previous, from the top, volume, "what's playing".
 - **Messages**: announces new WhatsApp, Messenger, SMS, Telegram, imo, Viber and Signal messages
-  while a headset is connected, reads them, replies by voice, and can send a polite
-  "I'm riding, will text back soon" message.
+  while a headset is connected, reads them (Bangla and Banglish with a Bangla voice), replies by
+  voice, and can send a polite "I'm riding, will text back soon" message. Nothing is sent until
+  you clearly say yes to what she read out.
 - **Texts and location**: "text Karim I'm late" (SMS), "send my location to Ammu" (a Maps link).
 - **Everyday helpers**: weather, reminders and timers (real alarms), notes, time, date, battery.
 - **Directions and traffic**: starts Google Maps navigation and stops it again; compares routes

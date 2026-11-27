@@ -57,5 +57,9 @@ class MediaWatcherService : NotificationListenerService() {
             EventLog.add("MESSAGE", "New message from ${message.from}")
             main.post { MessageInbox.onNew?.invoke(message) }
         }
+        // Calls: who's ringing on WhatsApp or Messenger, missed app calls, and the phone app's own call screen.
+        runCatching { CallWatch.fromNotification(sbn) }
+            .onFailure { EventLog.add("CALL", "Couldn't read a ${sbn.packageName} call notification: ${it.message}") }
+            .getOrNull()?.let { event -> main.post { CallWatch.onEvent?.invoke(event) } }
     }
 }

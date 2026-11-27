@@ -63,6 +63,15 @@ class Assistant(
     private val replyTarget: () -> String? = { null },
     /** The end of your earlier conversations with Nova, for the AI ("[Wed 26 Nov 18:27] User: …"). */
     private val earlierConversation: () -> List<String> = { emptyList() },
+    /** The call you missed last, while it's recent enough to call back ("call them back"). */
+    private val missedCall: () -> MissedCall? = { null },
+    /**
+     * Who your busy message goes to when the last thing Nova told you about was a missed call: that
+     * caller, by SMS. Null when it was a message (then the busy message replies to that message).
+     */
+    private val busyCaller: () -> Caller? = { null },
+    /** Your busy message for someone whose call you missed, with a note added. */
+    private val busyCallText: (note: String?) -> String = { BusyMessage.forCall(null, null, it) },
 ) {
     private sealed interface Pending {
         data class ChooseContact(val command: Command, val options: List<Contact>) : Pending
@@ -77,6 +86,9 @@ class Assistant(
 
         /** Nova asked "What's your name?" */
         data object AskName : Pending
+
+        /** "You missed a call from Ammu. Call back, or send your busy message?" */
+        data class OfferCallBack(val call: MissedCall) : Pending
     }
 
     private var pending: Pending? = null
@@ -110,6 +122,12 @@ class Assistant(
     fun offerToReply() {
         lastTurn = clock()
         pending = Pending.OfferReply
+    }
+
+    /** Nova said you missed [call] and asked "Call back, or send your busy message?" */
+    fun offerCallBack(call: MissedCall) {
+        lastTurn = clock()
+        pending = Pending.OfferCallBack(call)
     }
 
     private val history = ArrayDeque<ChatMessage>()
@@ -160,6 +178,7 @@ class Assistant(
             is Pending.ChooseSim -> Answers.isNo(text) || pickSim(text, sims()) != null
             is Pending.Confirm -> Answers.isYes(text) || Answers.isNo(text)
             Pending.OfferReply -> Answers.isYes(text) || Answers.isNo(text)
+            is Pending.OfferCallBack -> Answers.isYes(text) || Answers.isNo(text)
             Pending.ReplyText, Pending.AskName -> true
             null -> false
         }
@@ -296,21 +315,9 @@ class Assistant(
     }
 
     private fun perform(command: Command, now: LocalDateTime): NovaReply = when (command) {
-        is Command.Call -> withContact(command, command.contact) { c ->
-            val phoneSims = sims()
-            command.sim?.let { simMemory.remember(c.name, it) }
-            val sim = command.sim ?: simMemory.simFor(c.name)?.takeIf { it <= phoneSims.names.size }
-            val call = command.copy(contact = c.name, number = c.number, sim = sim)
-            if (call.sim == null && phoneSims.needsChoice) {
-                // The phone would show its SIM picker, which you can't tap while riding, so ask instead.
-                pending = Pending.ChooseSim(call)
-                val options = orList(phoneSims.names.mapIndexed { i, name -> "SIM ${i + 1}, $name" })
-                NovaReply("Calling ${c.name}. Which SIM: $options?", expectsAnswer = true)
-            } else {
-                val sim = call.sim?.let { " on SIM $it" } ?: ""
-                NovaReply("Calling ${c.name}$sim.", listOf(call), endsConversation = true)
-            }
-        }
+        is Command.Call -> withContact(command, command.contact) { c -> dial(command.copy(contact = c.name, number = c.number)) }
+        Command.CallBack -> missedCall()?.let { callBack(it.caller) } ?: NovaReply("I don't know who called last.")
+        Command.WhoCalled -> NovaReply("", listOf(command)) // the phone has the call log
         // Starting music or skipping a song hands the audio back to the music, so Nova stops listening.
         is Command.Media -> NovaReply(
             mediaSpeech(command.action),
@@ -393,8 +400,9 @@ class Assistant(
         is Command.Traffic -> NovaReply("", listOf(Command.Traffic(Facts.place(memory, command.place))))
         is Command.SaveNote -> NovaReply("Noted.", listOf(command))
         Command.ReadNotes, Command.DeleteNotes, is Command.CancelReminder -> NovaReply("", listOf(command)) // the phone has them
-        // Read out exactly what will be sent, and to whom, and send it only after a clear yes.
-        is Command.SendBusyReply -> ask(
+        // Read out exactly what will be sent, and to whom, and send it only after a clear yes. After a
+        // missed call it goes to the caller by SMS; otherwise it replies to the message Nova read.
+        is Command.SendBusyReply -> busyCaller()?.let { busyTextTo(it, command.note) } ?: ask(
             command,
             "I'll send ${replyTarget()?.let { "$it " } ?: ""}your busy message: \"${busyText(command.note)}\" Shall I send it?",
         )
@@ -453,6 +461,44 @@ class Assistant(
         return ask(Command.Call(match.contact.name), "Do you want to call ${match.contact.name}?")
     }
 
+    /** Calls [call] once its number is known: on the SIM you said, the one Nova remembers for them, or she asks which. */
+    private fun dial(call: Command.Call): NovaReply {
+        val phoneSims = sims()
+        call.sim?.let { simMemory.remember(call.contact, it) }
+        val sim = call.sim ?: simMemory.simFor(call.contact)?.takeIf { it <= phoneSims.names.size }
+        val withSim = call.copy(sim = sim)
+        if (withSim.sim == null && phoneSims.needsChoice) {
+            // The phone would show its SIM picker, which you can't tap while riding, so ask instead.
+            pending = Pending.ChooseSim(withSim)
+            val options = orList(phoneSims.names.mapIndexed { i, name -> "SIM ${i + 1}, $name" })
+            return NovaReply("Calling ${call.contact}. Which SIM: $options?", expectsAnswer = true)
+        }
+        return NovaReply("Calling ${call.contact}${withSim.sim?.let { " on SIM $it" } ?: ""}.", listOf(withSim), endsConversation = true)
+    }
+
+    /** "Call them back": the number they called from, or for an app call, their number in your contacts. */
+    private fun callBack(caller: Caller): NovaReply {
+        val number = caller.number
+        return when {
+            number != null -> dial(Command.Call(caller.name ?: caller.spoken, number = number))
+            caller.name != null -> perform(Command.Call(caller.name), clock())
+            else -> NovaReply("I can't call back a private number.")
+        }
+    }
+
+    /** Your busy message by SMS to someone whose call you missed: read out first, sent only after a clear yes. */
+    private fun busyTextTo(caller: Caller, note: String?): NovaReply {
+        val text = busyCallText(note)
+        val number = caller.number
+        return when {
+            number != null -> ask(Command.SendText(caller.name ?: caller.spoken, text, number), "I'll text ${caller.spoken}: \"$text\" Shall I send it?")
+            caller.name != null -> withContact(Command.SendText(caller.name, text), caller.name) { c ->
+                ask(Command.SendText(c.name, text, c.number), "I'll text ${c.name}: \"$text\" Shall I send it?")
+            }
+            else -> NovaReply("I can't text a private number.")
+        }
+    }
+
     /** "I'll reply to Marium Shifa: "I'm stuck in a jam". Shall I send it?" */
     private fun replyQuestion(text: String): String =
         "I'll reply${replyTarget()?.let { " to $it" } ?: ""}: \"$text\". Shall I send it?"
@@ -509,6 +555,15 @@ class Assistant(
             else -> null // a new request, for example "reply I'm on my way"
         }
         Pending.AskName -> nameFrom(text)?.let { perform(Command.Remember("My name is $it"), now) }
+        is Pending.OfferCallBack -> {
+            val said = LocalParser.parse(text)
+            when {
+                Answers.isYes(text) || said == Command.CallBack || callThem.matches(LocalParser.clean(text)) -> callBack(waiting.call.caller)
+                said is Command.SendBusyReply -> busyTextTo(waiting.call.caller, said.note)
+                Answers.isNo(text) -> NovaReply("OK.", endsConversation = true)
+                else -> null // a new request
+            }
+        }
         Pending.ReplyText ->
             if (Answers.isNo(text) || LocalParser.parse(text) == Command.Cancel) {
                 NovaReply("OK, cancelled.")
@@ -526,6 +581,9 @@ class Assistant(
 
     private fun sendsToSomeone(command: Command) =
         command is Command.SendText || command is Command.Reply || command is Command.SendBusyReply || command is Command.ShareLocation
+
+    /** "Call her", "yes call him back", "call them now": answering "Call back, or send your busy message?" */
+    private val callThem = Regex("(?i)(?:yes,? )?(?:call|ring|phone)(?: (?:him|her|them))?(?: back)?(?: now)?")
 
     private fun startsWithYes(text: String) =
         Regex("^(?:yes|yeah|yep|yup|sure|ok|okay|go ahead|please)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text.trim())

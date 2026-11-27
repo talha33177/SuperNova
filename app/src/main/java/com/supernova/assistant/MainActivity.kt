@@ -66,6 +66,7 @@ class MainActivity : ComponentActivity() {
         add(Manifest.permission.ACCESS_COARSE_LOCATION) // for the weather
         add(Manifest.permission.ACCESS_FINE_LOCATION) // for sharing where you are (approximate is fine too)
         add(Manifest.permission.SEND_SMS) // for texting and sharing your location
+        add(Manifest.permission.READ_CALL_LOG) // who's calling, missed calls, "call them back"
         if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
     }.toTypedArray()
 
@@ -194,6 +195,10 @@ class MainActivity : ComponentActivity() {
                 NovaSettings.setAnnounceMessages(this, on)
                 refresh()
             },
+            setAnnounceCalls = { on ->
+                NovaSettings.setAnnounceCalls(this, on)
+                refresh()
+            },
             chooseVoiceStyle = { style ->
                 NovaSettings.setVoiceStyle(this, style)
                 NovaService.refreshVoice()
@@ -294,6 +299,7 @@ class MainActivity : ComponentActivity() {
         voiceName = NovaSettings.voiceName(this) ?: previewTts?.takeIf { previewReady }?.let { NovaVoice.best(it)?.name },
         voiceStyle = NovaSettings.voiceStyle(this),
         announceMessages = NovaSettings.announceMessages(this),
+        announceCalls = NovaSettings.announceCalls(this),
         busyReplyTemplate = NovaSettings.busyReplyTemplate(this) ?: com.supernova.brain.BusyMessage.DEFAULT_TEMPLATE,
         busyReplyPreview = com.supernova.brain.BusyMessage.text(NovaSettings.busyReplyTemplate(this), com.supernova.brain.Facts.name(PhoneMemory(this))),
         liveVoice = NovaSettings.liveVoice(this),
@@ -312,6 +318,7 @@ class MainActivity : ComponentActivity() {
         Manifest.permission.BLUETOOTH_CONNECT -> "Nearby devices"
         Manifest.permission.ACCESS_COARSE_LOCATION -> "Location (for weather and sharing where you are)"
         Manifest.permission.SEND_SMS -> "SMS (for texting by voice)"
+        Manifest.permission.READ_CALL_LOG -> "Call log (to say who called)"
         Manifest.permission.POST_NOTIFICATIONS -> "Notifications"
         else -> permission.substringAfterLast('.')
     }

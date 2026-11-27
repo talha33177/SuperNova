@@ -528,11 +528,13 @@ class LiveSession(
         tool(
             "send_busy_reply",
             "Send the user's polite message (\"I'm SuperNova, their AI assistant; they're riding and will text back soon\") to whoever " +
-                "sent the message just read. Use it when the user says send the busy message, tell them I'm riding, or send a " +
-                "professional or AI reply.$twoSteps",
+                "sent the message just read, or, just after a missed call, to the caller by SMS (the phone knows which). Use it when " +
+                "the user says send the busy message, tell them I'm riding, or send a professional or AI reply.$twoSteps",
             Triple("note", "Anything extra the user wants to add, in their words (e.g. I'll call after 6)", false),
             blocking = true,
         )
+        tool("call_back", "Call back whoever's call the user missed most recently (\"call them back\", \"return the call\").")
+        tool("who_called", "Get the user's missed calls from the last day, to tell them who called.")
         tool("save_note", "Save a short note.", Triple("text", "The note", true))
         tool("read_notes", "Get the user's saved notes, to read them aloud.")
         tool("list_reminders", "Get the user's upcoming reminders and timers.")

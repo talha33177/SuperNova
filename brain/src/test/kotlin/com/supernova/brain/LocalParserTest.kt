@@ -14,7 +14,7 @@ class LocalParserTest {
         check("give Karim a call", Command.Call("Karim"))
         check("make a call to the office", Command.Call("office"))
         check("call my mom", Command.Call("mom"))
-        check("call him back", null)
+        check("call him back", Command.CallBack) // whoever called last (see CallsTest)
         check("call mom on whatsapp", null)
     }
 

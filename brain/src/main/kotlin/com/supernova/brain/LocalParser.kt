@@ -135,6 +135,17 @@ object LocalParser {
             Command.SendText(contactName(m) ?: return@Rule null, m.named("text") ?: return@Rule null)
         },
 
+        // Calling back whoever called you, before the call rules ("call him back" isn't a contact called "him back").
+        Rule("(?:call|ring|phone)(?: (?:him|her|them|that number|that person))? back(?: now)?") { Command.CallBack },
+        Rule("(?:return|answer) (?:the|his|her|their|that|my) (?:last |missed )?call") { Command.CallBack },
+        Rule("(?:call|ring) (?:the )?(?:last|missed) (?:caller|call|number)(?: back)?") { Command.CallBack },
+        Rule("(?:call|phone|ring) $NAME back$SIM") { m -> call(m) },
+        Rule(
+            "(?:who (?:called|rang|phoned|was calling|tried to call)(?: me)?(?: (?:today|just now|earlier|before))?|" +
+                "(?:(?:any|do i have any|did i (?:get|have|miss) any|read(?: me)?|check|tell me|what are)(?: my)? )?missed calls?|" +
+                "did (?:anyone|anybody|someone|somebody) (?:call|ring)(?: me)?(?: (?:today|just now|earlier))?)",
+        ) { Command.WhoCalled },
+
         // Calls
         Rule("(?:call|phone|ring|dial)(?: up)? $NAME$SIM") { m -> call(m) },
         Rule("give $NAME a (?:call|ring)$SIM") { m -> call(m) },

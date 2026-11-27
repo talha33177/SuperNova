@@ -16,6 +16,7 @@ data class SetupStatus(
     val voices: List<VoiceChoice>,
     val voiceName: String?,
     val announceMessages: Boolean,
+    val announceCalls: Boolean,
     /** Your busy-message wording ({name} = your name), and how it reads now. */
     val busyReplyTemplate: String,
     val busyReplyPreview: String,
@@ -54,6 +55,7 @@ class NovaActions(
     /** Picks the voice style ("Natural", "Bright", "Cute") and plays a sample. */
     val chooseVoiceStyle: (String) -> Unit,
     val setAnnounceMessages: (Boolean) -> Unit,
+    val setAnnounceCalls: (Boolean) -> Unit,
     /** Saves your busy-message wording; null puts back the default. */
     val saveBusyReply: (String?) -> Unit,
     val setLiveVoice: (Boolean) -> Unit,

@@ -199,6 +199,7 @@ fun SettingsScreen(status: SetupStatus, actions: NovaActions, onBack: () -> Unit
             item {
                 Section("Messages", icon = "💬", collapsible = true, summary = if (status.announceMessages) "Announces new personal messages" else "Announcements off") {
                     SwitchRow("Tell me about new messages", status.announceMessages, actions.setAnnounceMessages)
+                    SwitchRow("Tell me who's calling", status.announceCalls, actions.setAnnounceCalls)
                     Hint(
                         "While your helmet or earbuds are connected, Nova says who a new personal WhatsApp, SMS, Messenger, " +
                             "Telegram, imo, Viber or Signal message is from and asks if she should read it. You can " +

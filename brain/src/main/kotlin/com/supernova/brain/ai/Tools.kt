@@ -83,6 +83,8 @@ object Tools {
         tool("cancel_reminders", "Cancel all the user's reminders and timers.")
         tool("read_notes", "Read the user's saved notes aloud.")
         tool("emergency", "The user is in danger or had an accident: alert their emergency contacts.")
+        tool("call_back", "Call back whoever's call the user missed most recently.")
+        tool("who_called", "Get the user's recent missed calls, to tell them who called.")
         tool("save_note", "Save a short note for the user.") {
             string("text", "The note", required = true)
         }
@@ -128,6 +130,8 @@ object Tools {
         "read_notes" -> Command.ReadNotes
         "cancel_reminder" -> args.text("about")?.let { Command.CancelReminder(it) }
         "emergency" -> Command.Sos
+        "call_back" -> Command.CallBack
+        "who_called" -> Command.WhoCalled
         "get_battery" -> Command.TellBattery
         else -> null
     }

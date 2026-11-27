@@ -102,6 +102,8 @@ private fun describe(command: Command): String = when (command) {
     is Command.CancelReminder -> "cancel the reminder about ${command.about}"
     is Command.AddEmergencyContact -> "make ${command.contact} (${command.number}) an emergency contact"
     Command.Sos -> "send your location to your emergency contacts and call the first one"
+    Command.CallBack -> "call back whoever called last"
+    Command.WhoCalled -> "say who called"
     Command.Cancel -> "nothing"
     is Command.Remember -> "remember: ${command.fact}"
     is Command.Forget -> "forget " + (command.about ?: "the last thing you told her")

@@ -70,6 +70,10 @@ import com.supernova.brain.Nova
 import com.supernova.brain.NovaReply
 import com.supernova.brain.Sims
 import com.supernova.brain.Facts
+import com.supernova.brain.CallWords
+import com.supernova.brain.Caller
+import com.supernova.brain.MissedCall
+import java.time.LocalDateTime
 import com.supernova.brain.ReminderTime
 import com.supernova.brain.weather.WeatherClient
 import com.supernova.brain.traffic.BadTrafficKey
@@ -292,10 +296,27 @@ class NovaService : Service() {
     @Volatile private var readingMessagesAloud = false
     private fun takeInboxFlag() = readingMessagesAloud.also { readingMessagesAloud = false }
 
-    /** A message, reply or busy message Gemini Live wants to send, waiting for your yes. [draftedAt]: elapsedRealtime. */
-    private class LiveDraft(val command: Command, val target: InMessage?, val draftedAt: Long)
+    /**
+     * A message, reply or busy message Gemini Live wants to send, waiting for your yes. [draftedAt]:
+     * elapsedRealtime. [sms]: the busy message by SMS to someone whose call you missed, exactly as read out.
+     */
+    private class LiveDraft(val command: Command, val target: InMessage?, val draftedAt: Long, val sms: Command.SendText? = null)
     private var liveDraft: LiveDraft? = null
     private var callState = TelephonyManager.CALL_STATE_IDLE
+
+    // Calls (see CallWatch): who's calling, missed calls, "call them back".
+    private var stopCallListening: (() -> Unit)? = null
+    private var ringingSince = 0L // epoch ms the phone started ringing; 0 when it isn't
+    private var answeredThisCall = false
+    private var ringAnnounced = false
+    private var phoneRingingName: String? = null // from the phone app's call notification
+
+    /** The call you missed last, and when Nova last told you about calls (elapsedRealtime), for "call back" and the busy message. */
+    private var lastMissed: MissedCall? = null
+    private var callContextAt = 0L
+
+    /** When Nova last told you about or read a message (elapsedRealtime): then the busy message goes to that message. */
+    private var messageContextAt = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -319,6 +340,9 @@ class NovaService : Service() {
             busyText = { note -> com.supernova.brain.BusyMessage.text(NovaSettings.busyReplyTemplate(this), yourName(), note) },
             replyTarget = { MessageInbox.current?.sender },
             earlierConversation = { ChatHistory.forAi(before = conversationStartedAt.takeIf { it > 0 } ?: System.currentTimeMillis()) },
+            missedCall = ::recentMissedCall,
+            busyCaller = ::busyCaller,
+            busyCallText = { note -> com.supernova.brain.BusyMessage.forCall(NovaSettings.busyReplyTemplate(this), yourName(), note) },
         )
         EventLog.add("AI", if (providers.isEmpty()) "No AI key saved, so built-in commands only" else "AI: ${providers.joinToString(", then ")}")
     }
@@ -439,6 +463,9 @@ class NovaService : Service() {
         audioManager.registerAudioPlaybackCallback(musicWatcher, mainHandler)
         MediaWatch.start(applicationContext)
         MessageInbox.onNew = { message -> onNewMessage(message) }
+        CallWatch.onEvent = { event -> onCallEvent(event) }
+        CallWatch.onRingingNumber = { number -> onRingingNumber(number) }
+        stopCallListening = CallWatch.listen(this)
         scope.launch {
             contacts = withContext(Dispatchers.IO) { PhoneContacts.load(this@NovaService) }
             EventLog.add("NOVA", "Contacts loaded: ${contacts.size}")
@@ -669,6 +696,10 @@ class NovaService : Service() {
         audioManager.unregisterAudioDeviceCallback(headsetWatcher)
         MessageInbox.onNew = null
         MessageInbox.clear()
+        CallWatch.onEvent = null
+        CallWatch.onRingingNumber = null
+        stopCallListening?.invoke()
+        stopCallListening = null
         asleep = null
         audioManager.unregisterAudioPlaybackCallback(musicWatcher)
         mainHandler.removeCallbacks(musicChanged)
@@ -759,8 +790,10 @@ class NovaService : Service() {
         }
         val callback = object : TelephonyCallback(), TelephonyCallback.CallStateListener {
             override fun onCallStateChanged(state: Int) {
+                val previous = callState
                 val wasIdle = callState == TelephonyManager.CALL_STATE_IDLE
                 callState = state
+                onPhoneCallState(previous, state)
                 // A real call needs the headset's call audio: switch "Hey Nova" to the phone mic until it ends.
                 if (wakeOnHeadset && state != TelephonyManager.CALL_STATE_IDLE && testJob?.isActive != true) {
                     stopWakeListening()
@@ -1172,7 +1205,7 @@ class NovaService : Service() {
         val answer = answerFor(reply, toCarryOut)
         // Only a call, starting music, directions or an emergency call need the phone's audio, so only those end
         // the conversation. Reminders, timers, notes, volume or a pause keep it going.
-        val needsAudio = command is Command.Call || command is Command.PlayMusic || command is Command.Navigate ||
+        val needsAudio = command is Command.Call || command == Command.CallBack || command is Command.PlayMusic || command is Command.Navigate ||
             command == Command.Sos || (command is Command.Media && command.action != MediaAction.PAUSE && command.action != MediaAction.WHAT_IS_PLAYING)
         if (needsAudio && reply.actions.isNotEmpty()) liveSession?.endAfterThisTurn = true
         return answer.ifBlank { "Done." }
@@ -1191,6 +1224,7 @@ class NovaService : Service() {
             if (heardYesSince(session, draft.draftedAt)) {
                 liveDraft = null
                 EventLog.add("LIVE", "You said yes, so Nova sends what she read out")
+                draft.sms?.let { return sendText(it) }
                 return when (val c = draft.command) {
                     is Command.Reply -> sendReply(c.text, draft.target)
                     is Command.SendBusyReply -> sendBusyReply(c.note, draft.target)
@@ -1202,13 +1236,21 @@ class NovaService : Service() {
             }
             if (command == draft.command) {
                 // The same message, but no clear yes since she read it out: she asks again, and it stays unsent.
-                liveDraft = LiveDraft(command, draft.target, SystemClock.elapsedRealtime())
+                liveDraft = LiveDraft(command, draft.target, SystemClock.elapsedRealtime(), draft.sms)
                 return "NOT SENT: the user hasn't clearly said yes since you read it out. Ask \"Shall I send it?\" " +
                     "again, and call $tool again only after a clear yes."
             }
         }
         val target = MessageInbox.current
+        var sms: Command.SendText? = null
         val readOut = when (command) {
+            // Just after a missed call, the busy message goes to the caller by SMS.
+            is Command.SendBusyReply if busyCaller() != null -> {
+                val caller = busyCaller()!!
+                val text = busySmsFor(caller, command.note) ?: return "I can't text ${caller.spoken}: I don't have their number."
+                sms = text
+                "Busy message by SMS to ${caller.spoken}: \"${text.text}\""
+            }
             is Command.Reply -> {
                 target ?: return "I don't know which message to reply to. Ask me to read your messages first."
                 if (target.reply == null) return "I can't reply to ${target.appName} messages from here."
@@ -1228,7 +1270,7 @@ class NovaService : Service() {
                 reply.speech.removeSuffix(" Say yes to send.")
             }
         }
-        liveDraft = LiveDraft(command, target, SystemClock.elapsedRealtime())
+        liveDraft = LiveDraft(command, target, SystemClock.elapsedRealtime(), sms)
         EventLog.add("LIVE", "Not sent yet, waiting for your yes: $readOut")
         return "NOT SENT YET. Read this to the user word for word: $readOut. Then ask \"Shall I send it?\" " +
             "Only after a clear yes, call $tool again. If they want changes, call $tool with the new words."
@@ -1326,7 +1368,7 @@ class NovaService : Service() {
             command is Command.SendText || command is Command.ShareLocation || command is Command.SendBusyReply ||
             command is Command.Navigate || command is Command.Traffic || command == Command.StopNavigation ||
             command == Command.ReadNotes || command == Command.DeleteNotes || command is Command.CancelReminder ||
-            command is Command.AddEmergencyContact || command == Command.Sos
+            command is Command.AddEmergencyContact || command == Command.Sos || command == Command.WhoCalled
 
     private suspend fun answerRightAway(command: Command): String = when (command) {
         Command.TellBattery -> {
@@ -1359,6 +1401,7 @@ class NovaService : Service() {
         is Command.AddEmergencyContact -> addEmergencyContact(command)
         Command.Sos -> emergency()
         Command.CancelReminders -> cancelReminders()
+        Command.WhoCalled -> whoCalled()
         else -> whatIsPlaying()
     }
 
@@ -1395,6 +1438,7 @@ class NovaService : Service() {
         readingMessagesAloud = true
         val last = shown.last()
         MessageInbox.current = last
+        messageContextAt = SystemClock.elapsedRealtime() // the busy message now goes to this message, not a missed call
         val left = MessageInbox.unread()
         val personalLeft = left.count { it.group == null }
         when {
@@ -1629,8 +1673,160 @@ class NovaService : Service() {
         lastAnnouncedAt = now
         MessageInbox.current = message
         announcedChat = message.from
+        messageContextAt = SystemClock.elapsedRealtime()
         assistant.offerToRead()
         greet(intro = "Message from ${message.from}. Shall I read it?")
+    }
+
+    // ---- Calls ----
+
+    /** The phone's call state changed (see watchCalls): notes the ring, whether you answered, and a missed call. */
+    private fun onPhoneCallState(previous: Int, state: Int) {
+        when (state) {
+            TelephonyManager.CALL_STATE_RINGING -> if (previous == TelephonyManager.CALL_STATE_IDLE) {
+                ringingSince = System.currentTimeMillis()
+                answeredThisCall = false
+                ringAnnounced = false
+                phoneRingingName = null
+                // The number may have come just before (onRingingNumber returned early then), or comes a moment
+                // later. Without it, the phone app's own call notification may still say who it is.
+                CallWatch.numberSince(ringingSince - 3_000)?.let { onRingingNumber(it) }
+                mainHandler.postDelayed({
+                    val name = phoneRingingName
+                    if (ringingSince > 0 && !ringAnnounced && name != null) announceCaller(Caller(name, null), null)
+                }, 1_500)
+            }
+            TelephonyManager.CALL_STATE_OFFHOOK -> if (ringingSince > 0) answeredThisCall = true
+            TelephonyManager.CALL_STATE_IDLE -> if (ringingSince > 0) {
+                val since = ringingSince
+                ringingSince = 0
+                if (!answeredThisCall) onMissedPhoneCall(since)
+            }
+        }
+    }
+
+    /** Android told Nova the ringing number (it does with the Call log permission). */
+    private fun onRingingNumber(number: String) {
+        if (ringingSince == 0L || ringAnnounced) return
+        scope.launch {
+            val name = withContext(Dispatchers.IO) { CallWatch.nameFor(this@NovaService, number) }
+            if (ringingSince > 0) announceCaller(Caller(name, number), null)
+        }
+    }
+
+    private fun onCallEvent(event: CallEvent) {
+        when (event) {
+            is CallEvent.Ringing -> announceCaller(event.caller, event.app)
+            is CallEvent.Missed -> mainHandler.postDelayed({ offerCallBack(event.call) }, 2_000) // let the app's call audio finish
+            is CallEvent.PhoneRinging -> if (ringingSince > 0) phoneRingingName = event.name
+        }
+    }
+
+    /**
+     * "Ammu is calling", said over the ringing, into the headset only. It doesn't take the audio or touch
+     * the call: the headset's button answers as usual. If Android would send her voice to the phone's own
+     * speaker (it may while the phone rings), she stays quiet rather than speak from your pocket.
+     */
+    private fun announceCaller(caller: Caller, app: String?) {
+        if (app == null) {
+            if (ringAnnounced) return
+            ringAnnounced = true
+        }
+        if (!_running.value || !NovaSettings.announceCalls(this) || helmet.connectedHeadsets().isEmpty()) return
+        if (testJob?.isActive == true) return // in a conversation: the call takes over anyway
+        val engine = tts?.takeIf { ttsReady } ?: return
+        val text = CallWords.incoming(caller, app)
+        val attributes = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+        val route = if (Build.VERSION.SDK_INT >= 33) runCatching { audioManager.getAudioDevicesForAttributes(attributes) }.getOrNull() else null
+        EventLog.add("CALL", "$text Her voice would go to: ${route?.joinToString { audioDeviceName(it) }?.ifEmpty { "nothing" } ?: "unknown"}")
+        if (route != null && route.none { isBluetoothOutput(it) }) {
+            EventLog.add("CALL", "Not said: it wouldn't reach the headset")
+            return
+        }
+        engine.setAudioAttributes(attributes)
+        engine.speak(Facts.forSpeech(assistant.memory, text), TextToSpeech.QUEUE_FLUSH, null, "call-${System.nanoTime()}")
+        addChat(fromNova = true, text, note = true)
+    }
+
+    private fun isBluetoothOutput(device: AudioDeviceInfo) =
+        device.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || device.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+            device.type == AudioDeviceInfo.TYPE_BLE_HEADSET || device.type == AudioDeviceInfo.TYPE_BLE_SPEAKER
+
+    /** A phone call rang and stopped without being answered: who it was comes from the call log. */
+    private fun onMissedPhoneCall(since: Long) {
+        val number = CallWatch.numberSince(since - 3_000) // this call's number, never the one before
+        scope.launch {
+            delay(2_000) // the phone app writes the call log, and the headset's call audio winds down
+            val fromLog = withContext(Dispatchers.IO) {
+                EventLog.add("CALL", "A call wasn't answered (${CallWatch.describeNewest(this@NovaService)})")
+                CallWatch.missedSince(this@NovaService, since - 5_000, limit = 3).firstOrNull { it.app == null }
+            }
+            val missed = fromLog
+                ?: number?.let { MissedCall(Caller(withContext(Dispatchers.IO) { CallWatch.nameFor(this@NovaService, it) }, it), LocalDateTime.now()) }
+                ?: phoneRingingName?.let { MissedCall(Caller(it, null), LocalDateTime.now()) }
+            if (missed == null) {
+                EventLog.add("CALL", "Don't know who it was: no call log entry and no number")
+                return@launch
+            }
+            offerCallBack(missed)
+        }
+    }
+
+    /**
+     * "You missed a call from Ammu. Call back, or send your busy message?" while a headset is connected,
+     * like a new message. Otherwise it's only remembered, for "who called?" and "call them back".
+     */
+    private fun offerCallBack(missed: MissedCall) {
+        lastMissed = missed
+        callContextAt = SystemClock.elapsedRealtime()
+        EventLog.add("CALL", "Missed a ${missed.app ?: "phone"} call from ${missed.caller.spoken}")
+        if (!_running.value || !NovaSettings.announceCalls(this)) return
+        if (helmet.connectedHeadsets().isEmpty() || inPhoneCall() || testJob?.isActive == true) return
+        if (missed.caller.name == null && missed.caller.number == null) {
+            sayReminder(CallWords.missed(missed)) // a private number: nothing to offer
+            return
+        }
+        assistant.offerCallBack(missed)
+        greet(intro = CallWords.missed(missed))
+    }
+
+    /** The call you missed last, if it was in the last 12 hours: for "call them back". */
+    private fun recentMissedCall(): MissedCall? {
+        lastMissed?.takeIf { it.at.isAfter(LocalDateTime.now().minusHours(12)) }?.let { return it }
+        return CallWatch.missedSince(this, System.currentTimeMillis() - 12 * 60 * 60_000L, limit = 1).firstOrNull()
+    }
+
+    /**
+     * After Nova told you about a missed call, and not about a message since, your busy message goes to
+     * that caller (by SMS), for half an hour. Otherwise it replies to the message.
+     */
+    private fun busyCaller(): Caller? {
+        val missed = lastMissed ?: return null
+        val now = SystemClock.elapsedRealtime()
+        return missed.caller.takeIf { callContextAt > messageContextAt && now - callContextAt < 30 * 60_000L }
+    }
+
+    /** "Who called?": missed and declined calls from the last day. */
+    private suspend fun whoCalled(): String {
+        val calls = withContext(Dispatchers.IO) { CallWatch.missedSince(this@NovaService, System.currentTimeMillis() - 24 * 60 * 60_000L) }
+        if (calls.isEmpty()) {
+            return if (CallWatch.hasCallLog(this)) "No missed calls in the last day." else "I can't see your calls yet. Allow the call log on Nova's home screen."
+        }
+        lastMissed = calls.first() // so "call them back" or "send the busy message" goes to the latest
+        callContextAt = SystemClock.elapsedRealtime()
+        return CallWords.summary(calls, LocalDateTime.now())
+    }
+
+    /** Your busy message by SMS to [caller] (for Live): to the number they called from, or theirs in your contacts. */
+    private fun busySmsFor(caller: Caller, note: String?): Command.SendText? {
+        val text = com.supernova.brain.BusyMessage.forCall(NovaSettings.busyReplyTemplate(this), yourName(), note)
+        caller.number?.let { return Command.SendText(caller.name ?: caller.spoken, text, it) }
+        val name = caller.name ?: return null
+        val match = com.supernova.brain.ContactMatcher(contacts).find(name) as? com.supernova.brain.ContactMatch.One ?: return null
+        return Command.SendText(match.contact.name, text, match.contact.number)
     }
 
     /** Today's weather where you are, or in the place you named, from Open-Meteo (free, no key). */

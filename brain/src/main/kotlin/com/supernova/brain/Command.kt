@@ -46,6 +46,12 @@ sealed interface Command {
 
     /** "Emergency!": texts your location to your emergency contacts and calls the first one. */
     data object Sos : Command
+
+    /** "Call them back": whoever's call you missed last. */
+    data object CallBack : Command
+
+    /** "Who called?": your recent missed calls. */
+    data object WhoCalled : Command
     data object Cancel : Command
 
     // Memory
