@@ -70,6 +70,8 @@ import com.supernova.brain.Nova
 import com.supernova.brain.NovaReply
 import com.supernova.brain.Sims
 import com.supernova.brain.Facts
+import com.supernova.brain.Briefing
+import com.supernova.brain.BriefingInfo
 import com.supernova.brain.CallWords
 import com.supernova.brain.Caller
 import com.supernova.brain.MissedCall
@@ -128,6 +130,7 @@ class NovaService : Service() {
         private const val COUNTDOWN_MS = 10_000L
         private const val MAX_ROUNDS = 6
         private const val MAX_LINK_REOPENS = 2 // per connection, for a headset mic link that came up in phone-call quality
+        private const val BRIEFING_EVERY_MS = 2 * 60 * 60_000L // a ride briefing at most every 2 hours
         private const val READ_AT_ONCE = 5 // messages read in one go; Nova offers to read on
         private const val MAX_MESSAGE_CHARS = 300 // long forwarded forms and offers are cut short
         private const val BANGLISH_TO_BANGLA =
@@ -285,6 +288,7 @@ class NovaService : Service() {
     @Volatile private var banglaVoice: android.speech.tts.Voice? = null // for Bangla in messages
     private val narrowbandNow = mutableSetOf<String>() // headsets whose mic link came up in phone-call quality this connection
     private val reopenTries = mutableMapOf<String, Int>() // bad links reopened in a row, per headset (see onBadLink)
+    private var lastBriefingAt = 0L // when the last ride briefing began (epoch ms)
 
     /** The chat Nova just announced ("Message from Marium. Shall I read it?"): a yes reads all of that chat's messages. */
     private var announcedChat: String? = null
@@ -551,10 +555,7 @@ class NovaService : Service() {
             setAsleep(true)
             return
         }
-        if (setAsleep(false)) {
-            // Its own job, so a second headset event (music and call audio connect separately) can't cut it off.
-            readyJob = scope.launch { withAudioFocus(callAudio = false) { say("SuperNova is ready.") } }
-        }
+        if (setAsleep(false)) greetHeadset(waking = true)
         wakeJob = scope.launch {
             readyJob?.join() // open the headset mic only after she has spoken
             // Smart mode: the headset mic only while no music plays, because an open headset mic
@@ -648,6 +649,59 @@ class NovaService : Service() {
     }
 
     /**
+     * Nova woke up with a headset, or one just connected: the ride briefing if it's due (a headset is
+     * connected, it's on in Settings, and the last one was at least 2 hours ago), otherwise, on waking,
+     * "SuperNova is ready." In its own job, so a second headset event (music and call audio connect
+     * separately) can't cut it off; the "Hey Nova" mic opens once it's done.
+     */
+    private fun greetHeadset(waking: Boolean) {
+        val now = System.currentTimeMillis()
+        val due = NovaSettings.rideBriefing(this) && helmet.connectedHeadsets().isNotEmpty() &&
+            now - lastBriefingAt >= BRIEFING_EVERY_MS && testJob?.isActive != true && !inPhoneCall()
+        if (!due) {
+            if (waking) readyJob = scope.launch { withAudioFocus(callAudio = false) { say("SuperNova is ready.") } }
+            return
+        }
+        val since = if (lastBriefingAt > 0) lastBriefingAt else now - 3 * 60 * 60_000L
+        lastBriefingAt = now
+        readyJob = scope.launch {
+            val brief = Briefing.compose(briefingInfo(since))
+            EventLog.add("BRIEF", "Ride briefing: ${brief.text}")
+            if (brief.offersToRead) {
+                assistant.offerToRead() // "Shall I read them?": a yes reads them
+                greet(intro = brief.text)
+            } else {
+                withAudioFocus(callAudio = false) { say(brief.text) }
+            }
+        }
+    }
+
+    /** What the briefing tells you about, gathered at once; the weather is skipped if it takes over 3 s. */
+    private suspend fun briefingInfo(since: Long): BriefingInfo = coroutineScope {
+        val weatherNow = async { withTimeoutOrNull(3_000) { runCatching { weatherHereOrNull() }.getOrNull() } }
+        val calls = withContext(Dispatchers.IO) { CallWatch.missedSince(this@NovaService, since) }
+        val messages = MessageInbox.unread().filter { it.group == null && it.time >= since }.map { it.sender }
+        val now = System.currentTimeMillis()
+        val reminder = Reminders.all(this@NovaService).filter { !it.timer && it.at in now..(now + 2 * 60 * 60_000L) }.minByOrNull { it.at }
+        BriefingInfo(
+            now = LocalDateTime.now(),
+            name = yourName(),
+            weather = weatherNow.await(),
+            missedCalls = calls,
+            messagesFrom = messages,
+            nextReminder = reminder?.let { LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(it.at), java.time.ZoneId.systemDefault()) to it.text },
+            battery = getSystemService(BatteryManager::class.java).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY),
+        )
+    }
+
+    /** The weather where you are (rounded to about a kilometre), or null without location or internet. */
+    private suspend fun weatherHereOrNull(): com.supernova.brain.weather.Weather? {
+        if (!PhoneLocation.hasPermission(this) || !PhoneLocation.isTurnedOn(this)) return null
+        val here = PhoneLocation.find(this) ?: return null
+        return weather.forecast(round2(here.latitude), round2(here.longitude))
+    }
+
+    /**
      * A headset that has given full quality before (the R-01 helmet) came back in phone-call quality: on
      * 27 Nov it did after a phone call and after a conversation. Its mic still catches "Hey Nova" about half
      * the time then (measured on the R-01 recordings: 1 of 2, against 2 of 2 at full quality), while the phone's
@@ -707,7 +761,13 @@ class NovaService : Service() {
     /** A headset connected or disconnected: listen for "Hey Nova" through the right mic. */
     private val headsetWatcher = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
-            if (addedDevices.any { it.isBluetooth() }) mainHandler.postDelayed({ updateWakeListening() }, 1_500)
+            if (addedDevices.any { it.isBluetooth() }) {
+                mainHandler.postDelayed({
+                    // Already awake: the ride briefing, if it's due. Asleep: waking up says it (updateWakeListening).
+                    if (asleep == false) greetHeadset(waking = false)
+                    updateWakeListening()
+                }, 1_500)
+            }
         }
 
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {

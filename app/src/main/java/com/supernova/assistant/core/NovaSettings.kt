@@ -44,6 +44,7 @@ object NovaSettings {
     private const val VOICE_STYLE = "voice_style"
     private const val ANNOUNCE_MESSAGES = "announce_messages"
     private const val ANNOUNCE_CALLS = "announce_calls"
+    private const val RIDE_BRIEFING = "ride_briefing"
     private const val NOVA_ON = "nova_on"
     private const val BUSY_REPLY = "busy_reply"
     private const val LIVE_VOICE = "live_voice"
@@ -151,6 +152,13 @@ object NovaSettings {
 
     fun setAnnounceMessages(context: Context, on: Boolean) {
         prefs(context).edit().putBoolean(ANNOUNCE_MESSAGES, on).apply()
+    }
+
+    /** Whether Nova gives a short ride briefing (weather, missed calls, messages) when your headset connects. */
+    fun rideBriefing(context: Context): Boolean = prefs(context).getBoolean(RIDE_BRIEFING, true)
+
+    fun setRideBriefing(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean(RIDE_BRIEFING, on).apply()
     }
 
     /** Whether Nova says who's calling, and offers to call back after a missed call, while a headset is connected. */

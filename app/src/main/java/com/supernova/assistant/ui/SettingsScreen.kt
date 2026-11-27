@@ -99,6 +99,11 @@ fun SettingsScreen(status: SetupStatus, actions: NovaActions, onBack: () -> Unit
                                 "one connects (you can still tap Talk to Nova).",
                         )
                     }
+                    SwitchRow("Ride briefing when the headset connects", status.rideBriefing, actions.setRideBriefing)
+                    Hint(
+                        "When your helmet or earbuds connect (at most every 2 hours), Nova tells you in a few sentences what " +
+                            "matters: the weather and rain coming, missed calls, new messages, your next reminder, and low battery.",
+                    )
                     SwitchRow("Always use the full greeting", status.fullGreeting, actions.setFullGreeting)
                     Hint("When off, Nova greets you once a day, the first time you call her. The rest of the time she just beeps and listens, so she's ready instantly.")
                 }
@@ -199,7 +204,6 @@ fun SettingsScreen(status: SetupStatus, actions: NovaActions, onBack: () -> Unit
             item {
                 Section("Messages", icon = "💬", collapsible = true, summary = if (status.announceMessages) "Announces new personal messages" else "Announcements off") {
                     SwitchRow("Tell me about new messages", status.announceMessages, actions.setAnnounceMessages)
-                    SwitchRow("Tell me who's calling", status.announceCalls, actions.setAnnounceCalls)
                     Hint(
                         "While your helmet or earbuds are connected, Nova says who a new personal WhatsApp, SMS, Messenger, " +
                             "Telegram, imo, Viber or Signal message is from and asks if she should read it. You can " +
@@ -210,7 +214,13 @@ fun SettingsScreen(status: SetupStatus, actions: NovaActions, onBack: () -> Unit
                 }
             }
             item {
-                Section("Calls", icon = "📞", collapsible = true, summary = "SIM memory") {
+                Section("Calls", icon = "📞", collapsible = true, summary = if (status.announceCalls) "Says who's calling, SIM memory" else "SIM memory") {
+                    SwitchRow("Tell me who's calling", status.announceCalls, actions.setAnnounceCalls)
+                    Hint(
+                        "While your helmet or earbuds are connected, Nova says who's calling over the ring (only into the " +
+                            "headset) and, after a call you didn't take, offers to call back or text your busy message. " +
+                            "Ask \"who called?\" anytime. Needs the call log permission.",
+                    )
                     Hint("Nova asks which SIM to use the first time you call someone, then remembers it.")
                     WideButton("Forget the SIM chosen for each contact", onClick = actions.forgetSims)
                 }
