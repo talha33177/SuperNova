@@ -12,3 +12,10 @@ whether Gemini kept talking meanwhile, then what it said once the answer came. N
 anyone: the action is only pretended.
 
 Needs `gemini.key=...` in `nova-keys.properties` (gitignored; the key is never printed).
+
+## Measuring conversations
+
+`conversation-stats.sh` reads the phone's lab log and prints how the Live conversations went: turns that
+ended mid-sentence, one- or two-word turns, how often Nova was cut off or said "say that again", how soon
+she answered, and how fast the instant start got Gemini ready. Run it on the part of the log after a
+change (by line number, since the log has no dates) and compare with the baseline in the script.

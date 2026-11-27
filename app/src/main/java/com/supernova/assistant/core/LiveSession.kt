@@ -55,7 +55,47 @@ class LiveSession(
     private val onNovaSaid: (String) -> Unit,
     /** True when what you said means you're done ("bye", "thanks", "that's all"). */
     private val isGoodbye: (String) -> Boolean,
+    /** The sound of you calling her ("Hey Nova", 16 kHz), sent first so Gemini answers it too. */
+    private val preRoll: ShortArray? = null,
 ) {
+    /** The mic is recording (from [startMic] until the conversation ends). */
+    @Volatile
+    private var micOn = false
+
+    /** Setup is complete, so audio can be sent; until then it waits in [pending]. */
+    @Volatile
+    private var ready = false
+
+    /** Until then the mic sends silence (Nova's chime is playing). */
+    @Volatile
+    private var muteUntil = 0L
+    private val pending = java.util.concurrent.ConcurrentLinkedQueue<ByteArray>()
+    private var micThread: Thread? = null
+
+    /**
+     * Starts listening straight away, before Gemini is connected: what you say is kept and sent the moment
+     * it's ready, with [preRoll] ("Hey Nova") first, so you can talk right after calling her. The mic stays
+     * quiet for [muteMs] while Nova's chime plays.
+     */
+    fun startMic(muteMs: Long = 0) {
+        if (micOn) return
+        micOn = true
+        muteUntil = SystemClock.elapsedRealtime() + muteMs
+        preRoll?.let { samples ->
+            var at = 0
+            while (at < samples.size) {
+                val end = minOf(samples.size, at + 640) // 40 ms pieces, like the mic's
+                val bytes = ByteArray((end - at) * 2)
+                for (i in at until end) {
+                    bytes[(i - at) * 2] = (samples[i].toInt() and 0xFF).toByte()
+                    bytes[(i - at) * 2 + 1] = (samples[i].toInt() shr 8).toByte()
+                }
+                pending.add(bytes)
+                at = end
+            }
+        }
+        micThread = Thread(::streamMic, "nova-live-mic").apply { start() }
+    }
     private var events = Channel<JsonObject>(Channel.UNLIMITED)
     private var closed = CompletableDeferred<String>()
 
@@ -163,7 +203,10 @@ class LiveSession(
 
         // Wait for setupComplete (or a failure) before streaming anything.
         val ready = withTimeoutOrNull(5_000) {
-            for (event in events) if ("setupComplete" in event) return@withTimeoutOrNull true
+            for (event in events) if ("setupComplete" in event) {
+                ready = true // what the mic kept while connecting goes out now
+                return@withTimeoutOrNull true
+            }
             false
         } == true
         if (!ready) {
@@ -182,7 +225,7 @@ class LiveSession(
     suspend fun converse() {
         running = true
         lastActivity = SystemClock.elapsedRealtime()
-        val mic = Thread(::streamMic, "nova-live-mic").apply { start() }
+        startMic() // already on after "Hey Nova" (instant start); otherwise from now
         val speaker = Thread(::playVoice, "nova-live-voice").apply { start() }
         var youText = StringBuilder()
         var novaText = StringBuilder()
@@ -265,7 +308,8 @@ class LiveSession(
             }
         } finally {
             running = false
-            mic.join(1_000)
+            micOn = false
+            micThread?.join(1_000)
             speaker.join(3_000)
             socket?.close(1000, "done")
             client.dispatcher.executorService.shutdown()
@@ -275,6 +319,7 @@ class LiveSession(
     /** Closes a connection that won't be used (for example the greeting was interrupted). */
     fun cancel() {
         running = false
+        micOn = false
         socket?.cancel()
         client.dispatcher.executorService.shutdown()
     }
@@ -312,20 +357,22 @@ class LiveSession(
             EventLog.add("LIVE", "Couldn't open the mic")
             recorder.release()
             running = false
+            micOn = false
             return
         }
         val echo = if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(recorder.audioSessionId)?.apply { enabled = true } else null
         val chunk = ByteArray(rate * 2 / 25) // 40 ms
+        var flushed = false
         recorder.startRecording()
         try {
-            while (running) {
+            while (micOn) {
                 val read = recorder.read(chunk, 0, chunk.size)
                 if (read <= 0) continue
                 val now = SystemClock.elapsedRealtime()
                 // On the phone speaker her voice would come back into the mic, so the mic is quiet while she
                 // speaks. A Bluetooth headset removes that echo itself, so there you can talk over her.
-                if (!viaCallAudio && (now < speakingUntil || playback.isNotEmpty())) {
-                    java.util.Arrays.fill(chunk, 0, read, 0) // Nova is speaking: send silence
+                if (now < muteUntil || (!viaCallAudio && (now < speakingUntil || playback.isNotEmpty()))) {
+                    java.util.Arrays.fill(chunk, 0, read, 0) // Nova's chime or voice is playing: send silence
                 } else {
                     var sum = 0.0
                     var i = 0
@@ -336,14 +383,30 @@ class LiveSession(
                     }
                     if (read > 1 && kotlin.math.sqrt(sum / (read / 2)) > 500) lastVoiceAt = now
                 }
-                val data = Base64.encodeToString(chunk, 0, read, Base64.NO_WRAP)
-                socket?.send("""{"realtimeInput":{"audio":{"data":"$data","mimeType":"audio/pcm;rate=16000"}}}""")
+                if (!ready) {
+                    // Gemini isn't connected yet: keep what you say (up to 10 s) and send it when it is.
+                    pending.add(chunk.copyOf(read))
+                    while (pending.size > 250) pending.poll()
+                    continue
+                }
+                if (!flushed) {
+                    flushed = true
+                    val waiting = pending.size
+                    while (true) sendAudio(pending.poll() ?: break)
+                    if (waiting > 0) EventLog.add("LIVE", "Sent ${waiting * 40} ms of what you said while Gemini connected${if (preRoll != null) ", \"Hey Nova\" first" else ""}")
+                }
+                sendAudio(chunk.copyOf(read))
             }
         } finally {
             echo?.release()
             recorder.stop()
             recorder.release()
         }
+    }
+
+    private fun sendAudio(bytes: ByteArray) {
+        val data = Base64.encodeToString(bytes, Base64.NO_WRAP)
+        socket?.send("""{"realtimeInput":{"audio":{"data":"$data","mimeType":"audio/pcm;rate=16000"}}}""")
     }
 
     @Volatile
@@ -420,14 +483,19 @@ class LiveSession(
             putJsonObject("systemInstruction") { putJsonArray("parts") { addJsonObject { put("text", instructions) } } }
             putJsonArray("tools") { addJsonObject { put("functionDeclarations", tools()) } }
             if (fullSetup) {
-                // Answer soon after you stop talking (0.6 s of silence), without cutting you off mid-sentence.
+                // Let you finish. Measured over 58 conversations (24–27 Nov 2026) with 0.6 s of silence ending your
+                // turn and 0.1 s of sound starting one: 37 % of your turns stopped mid-sentence ("Play a random",
+                // "But I saw an issue with our"), 124 of 333 were one or two words (often wind or noise), and Nova
+                // was cut off 102 times. Her answers started 0.16 s after you stopped (median), so there's room to
+                // wait: now a turn ends after 0.9 s of silence, and a sound must last 0.3 s, and start less easily,
+                // to count as you talking. tools/live/conversation-stats.sh measures the effect.
                 putJsonObject("realtimeInputConfig") {
                     putJsonObject("automaticActivityDetection") {
                         put("disabled", false)
-                        put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
+                        put("startOfSpeechSensitivity", "START_SENSITIVITY_LOW")
                         put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
-                        put("prefixPaddingMs", 100)
-                        put("silenceDurationMs", 600)
+                        put("prefixPaddingMs", 300)
+                        put("silenceDurationMs", 900)
                     }
                 }
                 // Write down what you say as English or Bangla only, never as other languages.

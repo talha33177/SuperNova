@@ -43,6 +43,12 @@ class WakeWordListener(private val context: Context, private val onWake: (String
     var lastSoundAt = 0L
         private set
 
+    /** The sound of the wake phrase just heard (the last 1.6 s), for Gemini Live to hear too; taken once. */
+    @Volatile
+    private var wakeAudio: ShortArray? = null
+
+    fun takeWakeAudio(): ShortArray? = wakeAudio.also { wakeAudio = null }
+
     /** Called (once) if the mic only gives silence: Android started Nova without mic access. */
     @Volatile
     var onSilentMic: (() -> Unit)? = null
@@ -215,6 +221,10 @@ class WakeWordListener(private val context: Context, private val onWake: (String
         }
         listening = false
         heard?.let { phrase ->
+            // The phrase itself: the last 1.6 s (it's heard about half a second after you finish saying it).
+            val keep = SAMPLE_RATE * 16 / 10
+            val all = if (recentFull) recent.copyOfRange(recentAt, recent.size) + recent.copyOfRange(0, recentAt) else recent.copyOfRange(0, recentAt)
+            wakeAudio = all.copyOfRange(maxOf(0, all.size - keep), all.size)
             EventLog.add("WAKE", "Heard \"${phrase.replace('_', ' ').lowercase()}\"")
             onWake(phrase)
         }

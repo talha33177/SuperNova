@@ -1196,16 +1196,24 @@ class NovaService : Service() {
             try {
                 // Nova answers at once with her voice: the day's first greeting, or a quick "Yes?". No beeps:
                 // her voice is the cue, and a beep could cut off the end of what she said.
-                val opening = intro // for example a new message: "Shall I read it?"
-                    ?: greetingFor(wakePhrase).ifEmpty { Nova.shortGreeting(name = yourName()) }
-                // Test: Gemini Live does the whole conversation (voice in, voice out). It connects while
-                // Nova says hello, so it's ready the moment you speak. If it can't connect, the normal
-                // conversation below takes over.
-                val live = if (intro == null && NovaSettings.liveVoice(this@NovaService)) newLiveSession(linked, toCarryOut) else null
-                val liveReady = live?.let { session -> scope.async { session.connect() } }
-                say(opening, viaCallAudio = linked)
-                if (live != null && liveReady != null) {
-                    if (liveReady.await()) {
+                // Gemini Live does the whole conversation (voice in, voice out), in its own voice from the first word.
+                // Instant start: a short chime instead of a spoken greeting, and the mic is on from that moment, so
+                // you can talk at once ("Hey Nova, call Ammu" in one breath). What you say while Gemini connects is
+                // kept and sent the moment it's ready, with the "Hey Nova" itself first, so Gemini answers that too.
+                // Before (27 Nov), the phone's own voice said "Hey rider! What's the plan?" (about 2 s, in a different
+                // voice) while Gemini connected. If Live can't connect, the normal conversation below takes over.
+                val live = if (intro == null && NovaSettings.liveVoice(this@NovaService)) {
+                    newLiveSession(linked, toCarryOut, preRoll = if (wakePhrase != null) wakeListener?.takeWakeAudio() else null)
+                } else {
+                    null
+                }
+                if (live != null) {
+                    val chimeMs = Beeper.chime(callAudio = linked)
+                    live.startMic(muteMs = chimeMs + 60) // the chime itself isn't sent
+                    // Gemini usually connects in 1.1 s (1.9 s for the slowest tenth, 24–27 Nov). With no internet,
+                    // don't leave you in silence after the chime: after 3.5 s, the normal way takes over.
+                    if (withTimeoutOrNull(3_500) { live.connect() } == true) {
+                        EventLog.add("LIVE", "Instant start: Gemini ready ${sincePress()}")
                         liveSession = live
                         try {
                             live.converse()
@@ -1216,7 +1224,11 @@ class NovaService : Service() {
                         return@withAudioFocus
                     }
                     live.cancel()
+                    EventLog.add("LIVE", "Gemini Live didn't connect, so Nova talks the normal way")
                 }
+                val opening = intro // for example a new message: "Shall I read it?"
+                    ?: greetingFor(wakePhrase).ifEmpty { Nova.shortGreeting(name = yourName()) }
+                say(opening, viaCallAudio = linked)
                 // Nova keeps listening after each answer, so you can carry on without "Hey Nova" again.
                 var needAnswer = true // right after the greeting she's waiting for your request
                 var askedQuestion = intro != null // she asked something only you can answer ("Which SIM?")
@@ -1309,7 +1321,7 @@ class NovaService : Service() {
      * code (contacts, SIMs, weather…); calls and music happen after it ends, like in a normal
      * conversation. Null without a Gemini key (then Nova talks the normal way).
      */
-    private fun newLiveSession(linked: Boolean, toCarryOut: MutableList<Command>): LiveSession? {
+    private fun newLiveSession(linked: Boolean, toCarryOut: MutableList<Command>, preRoll: ShortArray? = null): LiveSession? {
         val key = NovaSettings.aiKey(this, "Gemini") ?: return null.also { EventLog.add("LIVE", "No Gemini key, so the normal way") }
         // The language rule comes first: it matters most, and Gemini follows early instructions best.
         val instructions = """
@@ -1317,8 +1329,10 @@ class NovaService : Service() {
             no Spanish, Hindi, German or anything else, ever. The user is in Bangladesh and speaks English or
             Bangla through a noisy helmet microphone, so if their words sound like Spanish, Hindi or another
             language, they are really English or Bangla that you misheard. Answer in English, or in Bangla only
-            when they clearly spoke a whole Bangla sentence. If you're unsure what they said, say
-            "Sorry, say that again?" in English.
+            when they clearly spoke a whole Bangla sentence.
+            LISTENING RULE: if you only hear noise, a single short word, or a sentence that stops halfway, say nothing
+            and wait: the user is probably still talking, and wind or traffic often sounds like a word. Only when they
+            clearly asked you something you couldn't understand, say "Sorry, say that again?" in English.
 
         """.trimIndent() + "\n" + Nova.systemPrompt(
             java.time.LocalDateTime.now(),
@@ -1327,6 +1341,9 @@ class NovaService : Service() {
         ) + """
 
             You are talking live, by voice, in real time: keep it short, warm and natural, and react like a person.
+            The conversation starts with the user calling you ("Hey Nova", which may sound like "Hey Noba"; or just
+            silence after a button press). If they only called you, answer with a very short, warm greeting by name,
+            like "Hey Talha!" or "Yes, Talha?", and wait. If they said more ("Hey Nova, call Ammu"), just do it.
             When a phone action returns text (a weather report, a question), say it in your own words.
             MESSAGES are different: read each message word for word as written, with who sent it. Never summarise,
             translate or guess what a message means. Many messages are in Bangla, or in Banglish (Bangla written in
@@ -1348,6 +1365,7 @@ class NovaService : Service() {
             voice = NovaSettings.liveVoiceName(this),
             instructions = instructions,
             viaCallAudio = linked,
+            preRoll = preRoll,
             onTool = { name, args ->
                 val knewBefore = assistant.memory.facts()
                 liveAction(name, args, toCarryOut).also { noteMemoryChanges(knewBefore) }
