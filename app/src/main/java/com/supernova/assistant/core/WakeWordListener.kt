@@ -31,6 +31,18 @@ class WakeWordListener(private val context: Context, private val onWake: (String
 
     val isListening: Boolean get() = listening
 
+    /**
+     * When the mic last gave audio at all, and when that audio last had any sound in it
+     * (SystemClock.elapsedRealtime), so Nova's check can tell a stalled or dead mic (all zeros) and fix it.
+     */
+    @Volatile
+    var lastAudioAt = 0L
+        private set
+
+    @Volatile
+    var lastSoundAt = 0L
+        private set
+
     /** Called (once) if the mic only gives silence: Android started Nova without mic access. */
     @Volatile
     var onSilentMic: (() -> Unit)? = null
@@ -45,6 +57,8 @@ class WakeWordListener(private val context: Context, private val onWake: (String
     fun start() {
         if (listening) return
         listening = true
+        lastAudioAt = android.os.SystemClock.elapsedRealtime()
+        lastSoundAt = lastAudioAt
         thread = Thread(::listen, "nova-wake-word").apply { start() }
     }
 
@@ -120,6 +134,12 @@ class WakeWordListener(private val context: Context, private val onWake: (String
             while (listening && heard == null) {
                 val read = recorder.read(chunk, 0, chunk.size)
                 if (read <= 0) continue
+                val readAt = android.os.SystemClock.elapsedRealtime()
+                lastAudioAt = readAt
+                for (i in 0 until read) if (chunk[i].toInt() != 0) {
+                    lastSoundAt = readAt
+                    break
+                }
                 for (i in 0 until read) {
                     recent[recentAt] = chunk[i]
                     recentAt = (recentAt + 1) % recent.size

@@ -136,6 +136,11 @@ class MainActivity : ComponentActivity() {
                 NovaService.refreshWakeWord()
                 refresh()
             },
+            setKeepHeadsetDuringMusic = { on ->
+                NovaSettings.setKeepHeadsetDuringMusic(this, on)
+                NovaService.refreshWakeWord()
+                refresh()
+            },
             setSleepWithoutHeadset = { on ->
                 NovaSettings.setSleepWithoutHeadset(this, on)
                 NovaService.refreshWakeWord()
@@ -296,6 +301,7 @@ class MainActivity : ComponentActivity() {
         fullGreeting = NovaSettings.fullGreeting(this),
         wakeWord = NovaSettings.wakeWord(this),
         headsetWake = NovaSettings.headsetWake(this),
+        keepHeadsetDuringMusic = NovaSettings.keepHeadsetDuringMusic(this),
         sleepWithoutHeadset = NovaSettings.sleepWithoutHeadset(this),
         voices = previewTts?.takeIf { previewReady }?.let { preview ->
             NovaVoice.choices(preview).map { VoiceChoice(it.name, NovaVoice.label(it)) }

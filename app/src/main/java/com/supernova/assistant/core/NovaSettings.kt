@@ -2,6 +2,7 @@ package com.supernova.assistant.core
 
 import android.content.Context
 import com.supernova.brain.SimMemory
+import com.supernova.brain.audio.MicRecord
 import com.supernova.brain.ai.Presets
 import com.supernova.brain.ai.Provider
 
@@ -45,11 +46,10 @@ object NovaSettings {
     private const val ANNOUNCE_MESSAGES = "announce_messages"
     private const val ANNOUNCE_CALLS = "announce_calls"
     private const val RIDE_BRIEFING = "ride_briefing"
+    private const val LAST_BRIEFING_AT = "last_briefing_at"
     private const val NOVA_ON = "nova_on"
     private const val BUSY_REPLY = "busy_reply"
     private const val LIVE_VOICE = "live_voice"
-    // New names: the old records flagged the R-01 helmet as phone-call quality for good, and are ignored now.
-    private const val NARROWBAND_MICS = "narrowband_mic_strikes_v2"
     private const val LIVE_VOICE_NAME = "live_voice_name"
     // New name, so everyone starts with the new default (off): "Hey Nova" must work without Bluetooth too.
     private const val SLEEP_WITHOUT_HEADSET = "sleep_without_headset_v2"
@@ -86,39 +86,42 @@ object NovaSettings {
     }
 
     /**
-     * Headsets whose mic only ever gives phone-call quality (twice in a row, on separate connections, and
-     * never full quality), like the HOCO EQ34 earbuds: "Hey Nova" uses the phone mic with them.
-     *
-     * A headset that has given full quality even once is never put here. The R-01 helmet's link comes back
-     * in phone-call quality after a call or a conversation now and then (25 and 27 Nov 2026), and putting it
-     * here kept "Hey Nova" on the pocketed phone mic, which can't hear you in a helmet. Nova never measured
-     * the helmet again, so it never recovered by itself.
+     * What Nova remembers about [device]'s mic, for deciding which mic hears "Hey Nova" (see
+     * WakeMicPolicy in the brain, which explains the rules and the failures behind them). Null if it was
+     * never measured. Older records are ignored (they locked the R-01 helmet out twice), except that a
+     * full-quality result from the 27 Nov build still counts.
      */
-    fun isNarrowbandMic(context: Context, device: String): Boolean =
-        !hadFullQualityMic(context, device) && narrowbandStrikes(context, device) >= NARROWBAND_STRIKES
-
-    /** True if [device]'s mic has given full quality at least once: it can, so a phone-call-quality link is a bad link. */
-    fun hadFullQualityMic(context: Context, device: String): Boolean = prefs(context).getBoolean("$FULL_QUALITY_MIC:$device", false)
-
-    /** Records one measurement of [device]'s mic. Full quality clears its record and marks it as able to. */
-    fun noteMicQuality(context: Context, device: String, narrowband: Boolean): Int {
-        val strikes = if (narrowband) narrowbandStrikes(context, device) + 1 else 0
-        prefs(context).edit()
-            .putInt("$NARROWBAND_MICS:$device", strikes)
-            .apply { if (!narrowband) putBoolean("$FULL_QUALITY_MIC:$device", true) }
-            .remove(OLD_NARROWBAND_MICS)
-            .remove("$OLD_NARROWBAND_STRIKES:$device")
-            .apply()
-        return strikes
+    fun micRecord(context: Context, device: String): MicRecord? {
+        val p = prefs(context)
+        val saved = p.getString("$MIC_RECORD:$device", null)
+            ?: return if (p.getBoolean("$FULL_QUALITY_MIC:$device", false)) MicRecord(everFullQuality = true) else null
+        val parts = saved.split('|')
+        return runCatching { MicRecord(parts[0] == "1", parts[1].toInt(), parts[2].toLong()) }.getOrNull()
     }
 
-    private fun narrowbandStrikes(context: Context, device: String): Int =
-        prefs(context).getInt("$NARROWBAND_MICS:$device", 0)
+    fun saveMicRecord(context: Context, device: String, record: MicRecord) {
+        prefs(context).edit()
+            .putString("$MIC_RECORD:$device", "${if (record.everFullQuality) 1 else 0}|${record.narrowbandConnections}|${record.lastMeasuredMs}")
+            .remove(OLD_NARROWBAND_MICS)
+            .remove("$OLD_NARROWBAND_STRIKES:$device")
+            .remove("$OLD_NARROWBAND_STRIKES_V2:$device")
+            .remove("$FULL_QUALITY_MIC:$device")
+            .apply()
+    }
 
+    /** Keep listening for "Hey Nova" through the headset while music plays (the music then sounds like a phone call). */
+    fun keepHeadsetDuringMusic(context: Context): Boolean = prefs(context).getBoolean(KEEP_HEADSET_DURING_MUSIC, false)
+
+    fun setKeepHeadsetDuringMusic(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean(KEEP_HEADSET_DURING_MUSIC, on).apply()
+    }
+
+    private const val MIC_RECORD = "mic_record_v3"
     private const val OLD_NARROWBAND_MICS = "narrowband_mics"
-    private const val OLD_NARROWBAND_STRIKES = "narrowband_mic_strikes" // locked the R-01 on 27 Nov: everyone starts afresh
+    private const val OLD_NARROWBAND_STRIKES = "narrowband_mic_strikes"
+    private const val OLD_NARROWBAND_STRIKES_V2 = "narrowband_mic_strikes_v2"
     private const val FULL_QUALITY_MIC = "full_quality_mic"
-    private const val NARROWBAND_STRIKES = 2
+    private const val KEEP_HEADSET_DURING_MUSIC = "keep_headset_during_music"
 
     /** Test: talk through Gemini Live (voice in, voice out) instead of the recognizer + AI + voice engine. */
     fun liveVoice(context: Context): Boolean = prefs(context).getBoolean(LIVE_VOICE, true) // on: used whenever there's a Gemini key
@@ -152,6 +155,13 @@ object NovaSettings {
 
     fun setAnnounceMessages(context: Context, on: Boolean) {
         prefs(context).edit().putBoolean(ANNOUNCE_MESSAGES, on).apply()
+    }
+
+    /** When the last ride briefing began (epoch ms), so it comes at most every 2 hours, also across restarts. */
+    fun lastBriefingAt(context: Context): Long = prefs(context).getLong(LAST_BRIEFING_AT, 0L)
+
+    fun setLastBriefingAt(context: Context, at: Long) {
+        prefs(context).edit().putLong(LAST_BRIEFING_AT, at).apply()
     }
 
     /** Whether Nova gives a short ride briefing (weather, missed calls, messages) when your headset connects. */

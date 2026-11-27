@@ -72,6 +72,10 @@ import com.supernova.brain.Sims
 import com.supernova.brain.Facts
 import com.supernova.brain.Briefing
 import com.supernova.brain.BriefingInfo
+import com.supernova.brain.audio.LinkAction
+import com.supernova.brain.audio.WakeMic
+import com.supernova.brain.audio.WakeMicPolicy
+import com.supernova.brain.audio.WakeSituation
 import com.supernova.brain.CallWords
 import com.supernova.brain.Caller
 import com.supernova.brain.MissedCall
@@ -129,7 +133,7 @@ class NovaService : Service() {
         private const val NOTIFICATION_ID = 1
         private const val COUNTDOWN_MS = 10_000L
         private const val MAX_ROUNDS = 6
-        private const val MAX_LINK_REOPENS = 2 // per connection, for a headset mic link that came up in phone-call quality
+        private const val WAKE_CHECK_MS = 30_000L // how often Nova checks that "Hey Nova" really listens
         private const val BRIEFING_EVERY_MS = 2 * 60 * 60_000L // a ride briefing at most every 2 hours
         private const val READ_AT_ONCE = 5 // messages read in one go; Nova offers to read on
         private const val MAX_MESSAGE_CHARS = 300 // long forwarded forms and offers are cut short
@@ -287,8 +291,11 @@ class NovaService : Service() {
     private var wakeOnHeadset = false // listening for "Hey Nova" through the headset, with its mic link open
     @Volatile private var banglaVoice: android.speech.tts.Voice? = null // for Bangla in messages
     private val narrowbandNow = mutableSetOf<String>() // headsets whose mic link came up in phone-call quality this connection
-    private val reopenTries = mutableMapOf<String, Int>() // bad links reopened in a row, per headset (see onBadLink)
-    private var lastBriefingAt = 0L // when the last ride briefing began (epoch ms)
+    private val reopensThisConnection = mutableMapOf<String, Int>() // bad links reopened, per headset (see onMicMeasured)
+    private var lastWakeWhy: String? = null // why "Hey Nova" uses the mic it does, logged when it changes
+    private var reopenUntil = 0L // a link is being reopened until then (elapsedRealtime): the check leaves it alone
+    private var lastWakeRepairAt = 0L // the check fixes a dead mic at most once a minute
+    private var wakeStatus: String? = null // shown in the notification: which mic "Hey Nova" uses
 
     /** The chat Nova just announced ("Message from Marium. Shall I read it?"): a yes reads all of that chat's messages. */
     private var announcedChat: String? = null
@@ -481,6 +488,7 @@ class NovaService : Service() {
         }
         startVoice()
         updateWakeListening()
+        mainHandler.postDelayed(wakeCheck, WAKE_CHECK_MS)
     }
 
     /** Starts the voice engine chosen in Settings (Google's if none was chosen). */
@@ -545,7 +553,7 @@ class NovaService : Service() {
         if (testJob?.isActive == true) return // a conversation or test has the mic; it calls this again when done
         if (helmet.connectedHeadsets().isEmpty()) {
             narrowbandNow.clear() // the next connection gets measured afresh
-            reopenTries.clear()
+            reopensThisConnection.clear()
         }
         // Asleep: with no headset connected, Nova doesn't use the mic at all (saves battery). She stays
         // on, so she wakes up by herself when the helmet or earbuds connect.
@@ -558,63 +566,138 @@ class NovaService : Service() {
         if (setAsleep(false)) greetHeadset(waking = true)
         wakeJob = scope.launch {
             readyJob?.join() // open the headset mic only after she has spoken
-            // Smart mode: the headset mic only while no music plays, because an open headset mic
-            // turns music into phone-call quality. During music the phone's mic listens instead,
-            // and the headset button still works.
-            val headsetReady = NovaSettings.headsetWake(this@NovaService) && helmet.hasMicLinkTarget() && !inPhoneCall()
-            // Earbuds whose mic is phone-call quality (measured, see Bandwidth): "Hey Nova" can't be
-            // recognised through them, so the phone's own mic listens instead.
-            // Measured twice in a row (see NovaSettings), or once on this connection: a link can come up in
-            // phone-call quality now and then, so one bad connection doesn't count against the headset for good.
-            val narrowband = headsetReady && helmet.micLinkDeviceName()?.let {
-                it in narrowbandNow || NovaSettings.isNarrowbandMic(this@NovaService, it)
-            } == true
-            if (narrowband && wakeListener?.isListening != true) {
-                val why = if (helmet.micLinkDeviceName() in narrowbandNow) "on this connection" else "every time"
-                EventLog.add("WAKE", "${helmet.micLinkDeviceName()}'s mic is phone-call quality ($why), so \"Hey Nova\" uses the phone's mic")
-            }
-            val useHeadset = headsetReady && !narrowband && !musicPlaying()
+            // Which mic, decided by the tested policy (brain/audio/WakeMic.kt): the headset mic unless music
+            // plays (smart mode), a call has it, or its mic is proven unable to hear "Hey Nova".
+            val device = helmet.micLinkDeviceName()
+            val keepDuringMusic = NovaSettings.keepHeadsetDuringMusic(this@NovaService)
+            val choice = WakeMicPolicy.choose(
+                WakeSituation(
+                    headsetWake = NovaSettings.headsetWake(this@NovaService),
+                    headsetMic = helmet.hasMicLinkTarget(),
+                    inPhoneCall = inPhoneCall(),
+                    musicPlaying = musicPlaying(),
+                    keepHeadsetDuringMusic = keepDuringMusic,
+                    record = device?.let { NovaSettings.micRecord(this@NovaService, it) },
+                    narrowbandThisConnection = device != null && device in narrowbandNow,
+                    nowMs = System.currentTimeMillis(),
+                ),
+            )
+            val useHeadset = choice.mic == WakeMic.HEADSET
             if (wakeListener?.isListening == true && useHeadset == wakeOnHeadset) return@launch
+            if (choice.why != lastWakeWhy) {
+                lastWakeWhy = choice.why
+                EventLog.add("WAKE", "\"Hey Nova\" uses the ${if (useHeadset) "headset" else "phone's"} mic: ${choice.why}")
+            }
             withContext(Dispatchers.IO) { wakeListener?.stop() }
             if (useHeadset) {
                 // Music paused by Nova comes back a moment after she finishes, and a call she just
                 // placed shows up a moment later too: wait for those before opening the headset mic.
                 delay(1_500)
-                if (inPhoneCall() || musicPlaying()) return@launch updateWakeListening()
+                if (inPhoneCall() || (musicPlaying() && !keepDuringMusic)) return@launch updateWakeListening()
             } else if (wakeOnHeadset) {
                 helmet.closeMicLink()
             }
-            if (headsetReady && !narrowband && !useHeadset) EventLog.add("WAKE", "Music is playing, so the headset mic stays off to keep it sounding good")
             val linked = useHeadset && helmet.openMicLink()
             wakeOnHeadset = linked
+            // The check (every 30 s) tries the headset again, since the right mic and this one differ.
+            if (useHeadset && !linked) EventLog.add("WAKE", "The headset's mic link didn't open, so the phone's mic listens for now")
             val listener = wakeListener
                 ?: WakeWordListener(applicationContext) { phrase -> mainHandler.post { greet(phrase) } }
                     .also { wakeListener = it }
                     .also { it.onSilentMic = { mainHandler.post { if (checkMicAfterRestart && !inPhoneCall()) onMicBlocked() } } }
-                    .also {
-                        it.onMicQuality = { narrowband ->
-                            mainHandler.post {
-                                val name = helmet.micLinkDeviceName() ?: return@post
-                                val canDoFull = NovaSettings.hadFullQualityMic(this@NovaService, name) // before this result
-                                val strikes = NovaSettings.noteMicQuality(this@NovaService, name, narrowband)
-                                when {
-                                    !narrowband -> reopenTries.remove(name)
-                                    canDoFull -> onBadLink(name)
-                                    else -> {
-                                        narrowbandNow += name
-                                        EventLog.add("WAKE", "$name's mic came up in phone-call quality ($strikes in a row)")
-                                        if (testJob?.isActive != true) {
-                                            stopWakeListening()
-                                            updateWakeListening() // now with the phone's mic
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    .also { it.onMicQuality = { narrowband -> mainHandler.post { onMicMeasured(narrowband) } } }
             listener.micName = if (linked) "the headset mic" else "the phone mic"
             listener.start()
+            showWakeStatus(
+                when {
+                    linked -> "Say \"Hey Nova\": listening through ${device ?: "your headset"}"
+                    useHeadset -> "Say \"Hey Nova\": listening through the phone for now, because the headset's mic link didn't open"
+                    else -> "Say \"Hey Nova\": listening through the phone, because ${choice.why}"
+                },
+            )
         }
+    }
+
+    /**
+     * The headset mic's quality was measured on this link. What to do comes from the tested policy
+     * (WakeMicPolicy.afterMeasure): reopen a bad link, stay on a headset that can do full quality, or use
+     * the phone's mic for the rest of this connection with one that never could.
+     */
+    private fun onMicMeasured(narrowband: Boolean) {
+        val name = helmet.micLinkDeviceName() ?: return
+        val record = NovaSettings.micRecord(this, name)
+        val reopens = reopensThisConnection.getOrDefault(name, 0)
+        val action = WakeMicPolicy.afterMeasure(narrowband, record, reopens)
+        NovaSettings.saveMicRecord(this, name, WakeMicPolicy.remember(record, narrowband, action, System.currentTimeMillis()))
+        when (action) {
+            LinkAction.Keep -> reopensThisConnection.remove(name)
+            is LinkAction.Reopen -> {
+                if (testJob?.isActive == true) return
+                reopensThisConnection[name] = reopens + 1
+                EventLog.add("WAKE", "$name's mic came up in phone-call quality: reopening the link in ${action.waitMs / 1000} s to get full quality back")
+                stopWakeListening()
+                reopenUntil = SystemClock.elapsedRealtime() + action.waitMs + 3_000 // the check leaves it alone meanwhile
+                mainHandler.postDelayed({ updateWakeListening() }, action.waitMs)
+            }
+            LinkAction.StayOnHeadset -> EventLog.add(
+                "WAKE",
+                "$name's mic is still phone-call quality. \"Hey Nova\" stays on it: it still hears you, and the phone's mic can't through a helmet",
+            )
+            LinkAction.UsePhoneMic -> {
+                narrowbandNow += name
+                EventLog.add("WAKE", "$name's mic gives only phone-call quality, even after reopening the link")
+                if (testJob?.isActive != true) {
+                    stopWakeListening()
+                    updateWakeListening() // now with the phone's mic
+                }
+            }
+        }
+    }
+
+    /**
+     * Every 30 s while Nova is on and idle: is "Hey Nova" listening, on the right mic, and hearing anything?
+     * If not, it's put right and logged. Before, any wrong state (a stopped listener, a dead link, the
+     * wrong mic) lasted until Nova was restarted.
+     */
+    private val wakeCheck = object : Runnable {
+        override fun run() {
+            mainHandler.postDelayed(this, WAKE_CHECK_MS)
+            checkWakeListening()
+        }
+    }
+
+    private fun checkWakeListening() {
+        if (!_running.value || !NovaSettings.wakeWord(this) || asleep == true) return
+        val now = SystemClock.elapsedRealtime()
+        if (now < reopenUntil || testJob?.isActive == true || readyJob?.isActive == true || wakeJob?.isActive == true || inPhoneCall()) return
+        val listener = wakeListener
+        if (listener == null || !listener.isListening) {
+            EventLog.add("WAKE", "Check: \"Hey Nova\" wasn't listening, so it starts again")
+            updateWakeListening()
+            return
+        }
+        val stalled = now - listener.lastAudioAt > 5_000
+        val dead = wakeOnHeadset && now - listener.lastSoundAt > 10_000
+        if ((stalled || dead) && now - lastWakeRepairAt > 60_000) {
+            lastWakeRepairAt = now
+            EventLog.add(
+                "WAKE",
+                "Check: " + (if (stalled) "the mic stopped sending audio" else "the headset mic has sent only silence for ${(now - listener.lastSoundAt) / 1000} s") +
+                    ", so it's opened again",
+            )
+            stopWakeListening()
+            reopenUntil = now + 4_000
+            mainHandler.postDelayed({ updateWakeListening() }, 1_000)
+            return
+        }
+        updateWakeListening() // changes nothing unless the right mic changed (music, a call, a headset)
+    }
+
+    /** Shows in the notification which mic "Hey Nova" is using, so it's never a mystery. */
+    private fun showWakeStatus(text: String) {
+        if (text == wakeStatus) return
+        wakeStatus = text
+        if (_running.value) getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification())
     }
 
     /** Records whether Nova is asleep and shows it in the notification; true if she just woke up or was just turned on. */
@@ -656,14 +739,16 @@ class NovaService : Service() {
      */
     private fun greetHeadset(waking: Boolean) {
         val now = System.currentTimeMillis()
+        // Remembered across restarts: on 27 Nov, turning Nova off and on gave the same briefing 3 times in a minute.
+        val lastBriefingAt = NovaSettings.lastBriefingAt(this)
         val due = NovaSettings.rideBriefing(this) && helmet.connectedHeadsets().isNotEmpty() &&
             now - lastBriefingAt >= BRIEFING_EVERY_MS && testJob?.isActive != true && !inPhoneCall()
         if (!due) {
             if (waking) readyJob = scope.launch { withAudioFocus(callAudio = false) { say("SuperNova is ready.") } }
             return
         }
-        val since = if (lastBriefingAt > 0) lastBriefingAt else now - 3 * 60 * 60_000L
-        lastBriefingAt = now
+        val since = if (lastBriefingAt > 0) maxOf(lastBriefingAt, now - 12 * 60 * 60_000L) else now - 3 * 60 * 60_000L
+        NovaSettings.setLastBriefingAt(this, now)
         readyJob = scope.launch {
             val brief = Briefing.compose(briefingInfo(since))
             EventLog.add("BRIEF", "Ride briefing: ${brief.text}")
@@ -699,26 +784,6 @@ class NovaService : Service() {
         if (!PhoneLocation.hasPermission(this) || !PhoneLocation.isTurnedOn(this)) return null
         val here = PhoneLocation.find(this) ?: return null
         return weather.forecast(round2(here.latitude), round2(here.longitude))
-    }
-
-    /**
-     * A headset that has given full quality before (the R-01 helmet) came back in phone-call quality: on
-     * 27 Nov it did after a phone call and after a conversation. Its mic still catches "Hey Nova" about half
-     * the time then (measured on the R-01 recordings: 1 of 2, against 2 of 2 at full quality), while the phone's
-     * mic in a pocket under a helmet hardly ever does. So Nova reopens the link to try for full quality (twice
-     * per connection), and stays on the headset mic either way. Each new link is measured again.
-     */
-    private fun onBadLink(name: String) {
-        val tries = reopenTries.getOrDefault(name, 0)
-        if (tries >= MAX_LINK_REOPENS || testJob?.isActive == true) {
-            EventLog.add("WAKE", "$name's mic is still phone-call quality. \"Hey Nova\" stays on it: the phone's mic can't hear you in a helmet")
-            return
-        }
-        reopenTries[name] = tries + 1
-        val wait = if (tries == 0) 3_000L else 10_000L // the link came back bad when reopened 3–4 s after the last one
-        EventLog.add("WAKE", "$name's mic came up in phone-call quality: reopening the link in ${wait / 1000} s for full quality (try ${tries + 1} of $MAX_LINK_REOPENS)")
-        stopWakeListening()
-        mainHandler.postDelayed({ updateWakeListening() }, wait)
     }
 
     private fun stopWakeListening() {
@@ -795,6 +860,9 @@ class NovaService : Service() {
         asleep = null
         audioManager.unregisterAudioPlaybackCallback(musicWatcher)
         mainHandler.removeCallbacks(musicChanged)
+        mainHandler.removeCallbacks(wakeCheck)
+        wakeStatus = null
+        lastWakeWhy = null
         stopWakeListening()
         wakeListener?.release()
         wakeListener = null
@@ -825,10 +893,12 @@ class NovaService : Service() {
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("Nova is on")
-            .setContentText(
-                if (asleep == true) "Asleep until your headset connects. Tap Talk to Nova to use her now."
-                else "Say \"Hey Nova\", or tap Talk to Nova",
-            )
+            .apply {
+                val text = if (asleep == true) "Asleep until your headset connects. Tap Talk to Nova to use her now."
+                else wakeStatus ?: "Say \"Hey Nova\", or tap Talk to Nova"
+                setContentText(text)
+                setStyle(Notification.BigTextStyle().bigText(text))
+            }
             .setContentIntent(open)
             .setOngoing(true)
             .addAction(
@@ -1262,6 +1332,8 @@ class NovaService : Service() {
             translate or guess what a message means. Many messages are in Bangla, or in Banglish (Bangla written in
             English letters, like "ami ashchi" or "Jacchi. Accha"): read those aloud in Bangla, as a Bangladeshi
             would say them, then carry on in English.
+            When the user just says "play music" without naming anything, call play_music with "music" at once: it
+            starts their music app. Don't ask what to play first.
             To stop Google Maps directions, call stop_navigation. To call family ("call my mother"), pass the word
             they used (mother); the phone finds the contact.
             Weather: just call get_weather; it already knows where the user is, so never ask for their location.
@@ -1428,12 +1500,18 @@ class NovaService : Service() {
      * instead of leaving you waiting in silence (27 Nov: "play music" twice did nothing).
      */
     private fun checkMusicStarted() {
+        val askedAt = System.currentTimeMillis()
         scope.launch {
             delay(3_500)
+            // A new conversation pauses the music itself, so it can't be judged then (27 Nov: that gave a
+            // false "the music didn't start" right after it had).
+            if (testJob?.isActive == true || conversationStartedAt > askedAt) return@launch
             if (musicPlaying()) {
                 EventLog.add("MUSIC", "Music is playing")
                 return@launch
             }
+            delay(2_000) // a slow music app gets a little longer
+            if (testJob?.isActive == true || conversationStartedAt > askedAt || musicPlaying()) return@launch
             EventLog.add("MUSIC", "Music didn't start (music apps: ${MediaWatch.controllers.joinToString { it.packageName }.ifEmpty { "none" }})")
             sayReminder("Sorry, the music didn't start. Open your music app once, and I can start it after that.")
         }

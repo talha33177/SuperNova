@@ -11,6 +11,7 @@ data class SetupStatus(
     val fullGreeting: Boolean,
     val wakeWord: Boolean,
     val headsetWake: Boolean,
+    val keepHeadsetDuringMusic: Boolean,
     val sleepWithoutHeadset: Boolean,
     /** Voices Nova can use, and the one she uses now. */
     val voices: List<VoiceChoice>,
@@ -50,6 +51,7 @@ class NovaActions(
     val allowRedialCatcher: () -> Unit,
     val setWakeWord: (Boolean) -> Unit,
     val setHeadsetWake: (Boolean) -> Unit,
+    val setKeepHeadsetDuringMusic: (Boolean) -> Unit,
     val setSleepWithoutHeadset: (Boolean) -> Unit,
     /** Picks Nova's voice and plays a sample of it. */
     val chooseVoice: (String) -> Unit,

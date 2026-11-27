@@ -90,6 +90,14 @@ fun SettingsScreen(status: SetupStatus, actions: NovaActions, onBack: () -> Unit
                                 "listens through the phone's mic instead, so your music keeps its full quality; the " +
                                 "headset button works too. Listening through the headset uses a little more of its battery.",
                         )
+                        if (status.headsetWake) {
+                            SwitchRow("Keep listening through the headset during music", status.keepHeadsetDuringMusic, actions.setKeepHeadsetDuringMusic)
+                            Hint(
+                                "Off (normal): while music plays, \"Hey Nova\" listens through the phone's mic, which can't hear " +
+                                    "you in a helmet; press the headset button twice instead. On: \"Hey Nova\" works during music " +
+                                    "too, but the music sounds like a phone call while Nova is on.",
+                            )
+                        }
                     }
                     if (status.wakeWord) {
                         SwitchRow("Sleep when no headset is connected", status.sleepWithoutHeadset, actions.setSleepWithoutHeadset)
