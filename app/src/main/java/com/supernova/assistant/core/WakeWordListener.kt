@@ -114,7 +114,6 @@ class WakeWordListener(private val context: Context, private val onWake: (String
         val chunk = ShortArray(SAMPLE_RATE / 10) // 100 ms of audio at a time
         var heard: String? = null
         var micChecked = false
-        var recentPeak = 1
         var loudest = 0
         var samplesSeen = 0
         val recent = ShortArray(SAMPLE_RATE * 10) // the last 10 seconds, saved for checking what the detector heard
@@ -159,8 +158,9 @@ class WakeWordListener(private val context: Context, private val onWake: (String
                 }
                 if (levelCount >= SAMPLE_RATE * 20) { // every 20 seconds: how loud the mic is
                     EventLog.add("WAKE", "Mic level: peak ${dbfs(levelPeak.toDouble())} dB, average ${dbfs(kotlin.math.sqrt(levelSum / levelCount))} dB")
-                    // Loud speech but no "Hey Nova" in these 20 s: keep the last 10 s, to check what was missed.
-                    if (dbfs(levelPeak.toDouble()) > -35) saveRecent(recent, recentAt, recentFull)
+                    // Loud speech but no "Hey Nova" in these 20 s: keep the last 10 s, to check what was missed. The last
+                    // few are also kept with their time (wake-miss-HHmmss.wav), so each miss can be measured on the PC.
+                    if (dbfs(levelPeak.toDouble()) > -35) saveRecent(recent, recentAt, recentFull, asMiss = true)
                     levelPeak = 0; levelSum = 0.0; levelCount = 0
                 }
                 if (!micChecked) {
@@ -171,11 +171,14 @@ class WakeWordListener(private val context: Context, private val onWake: (String
                         if (loudest == 0) onSilentMic?.invoke() // 3 seconds of perfect silence: the mic is blocked
                     }
                 }
-                // Headset audio is often quiet: raise it towards a steady level (at most 6 times louder).
-                var peak = 1
-                for (i in 0 until read) peak = maxOf(peak, kotlin.math.abs(chunk[i].toInt()))
-                recentPeak = maxOf(peak, (recentPeak * 0.98).toInt())
-                val gain = if (headset) (12_000f / recentPeak).coerceIn(1f, 6f) else 1f
+                // Headset audio goes to the detector at a fixed half volume. The automatic gain used before (up to 6x,
+                // changing every 100 ms) made it miss "Hey Nova" on a clean R-01 helmet recording at every setting:
+                // the volume jumps inside a word distort it. Measured on the real recordings with tools/kws/GainTest.java
+                // (27 Nov 2026): R-01 full quality 0 of 1 with that gain, 1 of 1 at a fixed gain; HOCO earbuds 1 of 3
+                // with it, 2 of 3 at half volume; no false wake-ups on speech without the phrase. The R-01 still
+                // catches "Hey Nova" at a tenth of its volume, so soft speech has plenty of room. The phone's own mic
+                // never had a gain and works, so it stays untouched.
+                val gain = if (headset) HEADSET_GAIN else 1f
                 stream.acceptWaveform(FloatArray(read) { (chunk[it] * gain / 32768f).coerceIn(-1f, 1f) }, SAMPLE_RATE)
                 while (heard == null && kws.isReady(stream)) {
                     kws.decode(stream)
@@ -206,7 +209,7 @@ class WakeWordListener(private val context: Context, private val onWake: (String
      * Saves the last 10 seconds the detector heard as files/wake-last.wav, so a missed "Hey Nova"
      * can be checked: was it loud enough, was the audio clear?
      */
-    private fun saveRecent(recent: ShortArray, at: Int, full: Boolean) {
+    private fun saveRecent(recent: ShortArray, at: Int, full: Boolean, asMiss: Boolean = false) {
         runCatching {
             val samples = if (full) recent.copyOfRange(at, recent.size) + recent.copyOfRange(0, at) else recent.copyOfRange(0, at)
             if (samples.isEmpty()) return
@@ -216,6 +219,13 @@ class WakeWordListener(private val context: Context, private val onWake: (String
             data.put("data".toByteArray()).putInt(samples.size * 2)
             samples.forEach { data.putShort(it) }
             java.io.File(context.filesDir, "wake-last.wav").writeBytes(data.array())
+            if (asMiss) {
+                val name = "wake-miss-" + java.text.SimpleDateFormat("HHmmss", java.util.Locale.US).format(java.util.Date()) + ".wav"
+                java.io.File(context.filesDir, name).writeBytes(data.array())
+                EventLog.add("WAKE", "Loud speech through $micName but no \"Hey Nova\": saved the last 10 s as $name")
+                context.filesDir.listFiles { f -> f.name.startsWith("wake-miss-") }.orEmpty()
+                    .sortedByDescending { it.lastModified() }.drop(MISSES_KEPT).forEach { it.delete() }
+            }
         }
     }
 
@@ -246,5 +256,11 @@ class WakeWordListener(private val context: Context, private val onWake: (String
 
     private companion object {
         const val SAMPLE_RATE = 16_000
+
+        /** Headset audio goes to the detector at this fixed volume (see the measurements where it's used). */
+        const val HEADSET_GAIN = 0.5f
+
+        /** Recent "loud speech, no Hey Nova" clips kept on the phone (10 s each, about 320 KB). */
+        const val MISSES_KEPT = 5
     }
 }

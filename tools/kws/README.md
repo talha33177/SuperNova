@@ -47,3 +47,21 @@ It prints which settings (volume, per-phrase boost and threshold) catch which "H
 
 Lesson from the first helmet test (25 Nov 2026): a per-phrase boost of 2.0 or more made the detector miss
 "Hey Nova" completely. Always check a change here before putting it in the app.
+
+## Replay it the way the phone hears it
+
+KwsTest feeds the raw recording, but the phone feeds headset audio to the detector at a fixed half
+volume (`WakeWordListener.HEADSET_GAIN`). `GainTest.java` replays recordings exactly as the phone does
+(100 ms chunks, the app's gain) and compares other gains, counting the phrases caught:
+
+    javac -cp "<the two sherpa jars>" -d out GainTest.java
+    java -cp "<the two sherpa jars>;out" GainTest ../../app/src/main/assets/kws wake-last.wav
+
+Lesson from 27 Nov 2026: the automatic gain the app used since the first helmet ride (up to 6x, changing
+every 100 ms) was never replayed on a recording. It made the detector miss "Hey Nova" on a clean R-01
+recording at every setting, while every fixed gain caught it. Any processing the phone does before the
+detector must be reproduced in these tests, or they measure something the phone doesn't hear.
+
+When the phone hears loud speech but no "Hey Nova", it keeps the last 10 seconds as
+`files/wake-miss-HHmmss.wav` (the last 5). Copy one off with
+`adb exec-out run-as com.supernova.assistant cat files/wake-miss-HHmmss.wav > miss.wav` and replay it.
