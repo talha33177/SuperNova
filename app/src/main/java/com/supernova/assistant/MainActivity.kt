@@ -213,6 +213,10 @@ class MainActivity : ComponentActivity() {
                 NovaSettings.setRideBriefing(this, on)
                 refresh()
             },
+            setHeadsUps = { on ->
+                NovaSettings.setHeadsUps(this, on)
+                refresh()
+            },
             chooseVoiceStyle = { style ->
                 NovaSettings.setVoiceStyle(this, style)
                 NovaService.refreshVoice()
@@ -316,6 +320,7 @@ class MainActivity : ComponentActivity() {
         announceMessages = NovaSettings.announceMessages(this),
         announceCalls = NovaSettings.announceCalls(this),
         rideBriefing = NovaSettings.rideBriefing(this),
+        headsUps = NovaSettings.headsUps(this),
         busyReplyTemplate = NovaSettings.busyReplyTemplate(this) ?: com.supernova.brain.BusyMessage.DEFAULT_TEMPLATE,
         busyReplyPreview = com.supernova.brain.BusyMessage.text(NovaSettings.busyReplyTemplate(this), com.supernova.brain.Facts.name(PhoneMemory(this))),
         liveVoice = NovaSettings.liveVoice(this),

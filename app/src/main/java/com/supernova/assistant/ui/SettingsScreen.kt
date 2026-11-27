@@ -112,6 +112,8 @@ fun SettingsScreen(status: SetupStatus, actions: NovaActions, onBack: () -> Unit
                         "When your helmet or earbuds connect (at most every 2 hours), Nova tells you in a few sentences what " +
                             "matters: the weather and rain coming, missed calls, new messages, your next reminder, and low battery.",
                     )
+                    SwitchRow("Heads-ups while riding", status.headsUps, actions.setHeadsUps)
+                    Hint("With a headset connected, Nova tells you by herself when rain is likely within the hour, and when the phone's battery drops to 15 %. Once each, never in the middle of a conversation.")
                     SwitchRow("Always use the full greeting", status.fullGreeting, actions.setFullGreeting)
                     Hint("When off, Nova greets you once a day, the first time you call her. The rest of the time she just beeps and listens, so she's ready instantly.")
                 }

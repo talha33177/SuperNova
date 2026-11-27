@@ -74,6 +74,7 @@ import com.supernova.brain.Briefing
 import com.supernova.brain.BriefingInfo
 import com.supernova.brain.Diary
 import com.supernova.brain.DiaryEntry
+import com.supernova.brain.HeadsUp
 import com.supernova.brain.Recall
 import com.supernova.brain.Situation
 import com.supernova.brain.audio.LinkAction
@@ -138,6 +139,8 @@ class NovaService : Service() {
         private const val COUNTDOWN_MS = 10_000L
         private const val MAX_ROUNDS = 6
         private const val WAKE_CHECK_MS = 30_000L // how often Nova checks that "Hey Nova" really listens
+        private const val RIDE_WATCH_MS = 5 * 60_000L // heads-ups: the battery is checked this often
+        private const val WEATHER_CHECK_MS = 20 * 60_000L // and the weather this often
         private const val BRIEFING_EVERY_MS = 2 * 60 * 60_000L // a ride briefing at most every 2 hours
         private const val READ_AT_ONCE = 5 // messages read in one go; Nova offers to read on
         private const val MAX_MESSAGE_CHARS = 300 // long forwarded forms and offers are cut short
@@ -542,6 +545,8 @@ class NovaService : Service() {
         updateWakeListening()
         mainHandler.postDelayed(wakeCheck, WAKE_CHECK_MS)
         writeDiary() // any finished day not written yet
+        lastWeatherCheckAt = System.currentTimeMillis() // the ride briefing has just covered the weather
+        mainHandler.postDelayed(rideWatch, RIDE_WATCH_MS)
     }
 
     /** Starts the voice engine chosen in Settings (Google's if none was chosen). */
@@ -832,6 +837,49 @@ class NovaService : Service() {
         )
     }
 
+    // Heads-ups while riding (see HeadsUp): rain about to start, the phone's battery low.
+    private var lastRainHeadsUpAt = 0L
+    private var lastWeatherCheckAt = 0L
+    private var batteryWarned = false
+
+    private val rideWatch = object : Runnable {
+        override fun run() {
+            mainHandler.postDelayed(this, RIDE_WATCH_MS)
+            checkHeadsUps()
+        }
+    }
+
+    /**
+     * Every 5 minutes while a headset is connected: the battery each time, the weather every 20 minutes. Each
+     * heads-up is said once, never during a conversation or a call (it waits for the next check instead).
+     */
+    private fun checkHeadsUps() {
+        if (!_running.value || !NovaSettings.headsUps(this) || helmet.connectedHeadsets().isEmpty()) return
+        if (testJob?.isActive == true || inPhoneCall()) return
+        val batteries = getSystemService(BatteryManager::class.java)
+        val level = batteries.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        val charging = batteries.isCharging
+        if (charging || level > HeadsUp.LOW_BATTERY + 10) batteryWarned = false // charged again: it may warn again later
+        val low = HeadsUp.battery(level, charging)
+        if (low != null && !batteryWarned) {
+            batteryWarned = true
+            EventLog.add("HEADS-UP", low)
+            sayReminder(low)
+            return
+        }
+        val now = System.currentTimeMillis()
+        if (now - lastWeatherCheckAt < WEATHER_CHECK_MS || now - lastRainHeadsUpAt < HeadsUp.RAIN_EVERY_MS) return
+        lastWeatherCheckAt = now
+        scope.launch {
+            val weather = withTimeoutOrNull(8_000) { runCatching { weatherHereOrNull() }.getOrNull() } ?: return@launch
+            val text = HeadsUp.rain(weather, LocalDateTime.now()) ?: return@launch
+            if (testJob?.isActive == true || inPhoneCall()) return@launch
+            lastRainHeadsUpAt = System.currentTimeMillis()
+            EventLog.add("HEADS-UP", text)
+            sayReminder(text)
+        }
+    }
+
     /** The weather where you are (rounded to about a kilometre), or null without location or internet. */
     private suspend fun weatherHereOrNull(): com.supernova.brain.weather.Weather? {
         if (!PhoneLocation.hasPermission(this) || !PhoneLocation.isTurnedOn(this)) return null
@@ -914,6 +962,7 @@ class NovaService : Service() {
         audioManager.unregisterAudioPlaybackCallback(musicWatcher)
         mainHandler.removeCallbacks(musicChanged)
         mainHandler.removeCallbacks(wakeCheck)
+        mainHandler.removeCallbacks(rideWatch)
         wakeStatus = null
         lastWakeWhy = null
         stopWakeListening()
