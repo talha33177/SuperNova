@@ -74,6 +74,7 @@ import com.supernova.brain.Briefing
 import com.supernova.brain.BriefingInfo
 import com.supernova.brain.Diary
 import com.supernova.brain.DiaryEntry
+import com.supernova.brain.Agenda
 import com.supernova.brain.HeadsUp
 import com.supernova.brain.Recall
 import com.supernova.brain.Situation
@@ -493,6 +494,16 @@ class NovaService : Service() {
         return Recall.search(DiaryStore.entries(), ChatHistory.pastLines(), command.query, date, java.time.LocalDate.now())
     }
 
+    /** "What's on today?", "What's my next meeting?": from the phone's calendar (Samsung Calendar and the others). */
+    private suspend fun calendar(command: Command.CheckCalendar): String {
+        if (!PhoneCalendar.hasPermission(this)) return "I can't see your calendar yet. Open SuperNova and allow Calendar."
+        val answer = withContext(Dispatchers.IO) {
+            Agenda.answer(command.day, LocalDateTime.now()) { from, to -> PhoneCalendar.events(this@NovaService, from, to) }
+        }
+        EventLog.add("CALENDAR", "${command.day ?: "coming up"}: $answer")
+        return answer
+    }
+
     /** Shows in the chat what Nova just saved to or removed from her memory, so you can check it. */
     private fun noteMemoryChanges(before: List<String>) {
         val after = assistant.memory.facts()
@@ -826,21 +837,33 @@ class NovaService : Service() {
         val messages = MessageInbox.unread().filter { it.group == null && it.time >= since }.map { it.sender }
         val now = System.currentTimeMillis()
         val reminder = Reminders.all(this@NovaService).filter { !it.timer && it.at in now..(now + 2 * 60 * 60_000L) }.minByOrNull { it.at }
+        val clock = LocalDateTime.now()
+        val event = withContext(Dispatchers.IO) {
+            Agenda.nextSoon(PhoneCalendar.events(this@NovaService, clock, clock.plusHours(Agenda.BRIEFING_HOURS)), clock)
+        }
+        // Said in the briefing minutes before it starts: no heads-up for it a moment later.
+        if (event != null && java.time.Duration.between(clock, event.start).toMinutes() <= Agenda.HEADS_UP_MINUTES + 5) {
+            calendarHeadsUps += Agenda.key(event)
+        }
         BriefingInfo(
-            now = LocalDateTime.now(),
+            now = clock,
             name = yourName(),
             weather = weatherNow.await(),
             missedCalls = calls,
             messagesFrom = messages,
+            nextEvent = event,
             nextReminder = reminder?.let { LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(it.at), java.time.ZoneId.systemDefault()) to it.text },
             battery = getSystemService(BatteryManager::class.java).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY),
         )
     }
 
-    // Heads-ups while riding (see HeadsUp): rain about to start, the phone's battery low.
+    // Heads-ups while riding (see HeadsUp and Agenda): the phone's battery low, an event about to start, rain coming.
     private var lastRainHeadsUpAt = 0L
     private var lastWeatherCheckAt = 0L
     private var batteryWarned = false
+
+    /** The calendar events Nova already gave a heads-up for (Agenda.key), so each gets one. */
+    private val calendarHeadsUps = mutableSetOf<String>()
 
     private val rideWatch = object : Runnable {
         override fun run() {
@@ -850,8 +873,9 @@ class NovaService : Service() {
     }
 
     /**
-     * Every 5 minutes while a headset is connected: the battery each time, the weather every 20 minutes. Each
-     * heads-up is said once, never during a conversation or a call (it waits for the next check instead).
+     * Every 5 minutes while a headset is connected: the battery and the calendar each time, the weather every 20
+     * minutes. Each heads-up is said once, at most one per check, never during a conversation or a call (it
+     * waits for the next check instead).
      */
     private fun checkHeadsUps() {
         if (!_running.value || !NovaSettings.headsUps(this) || helmet.connectedHeadsets().isEmpty()) return
@@ -867,10 +891,21 @@ class NovaService : Service() {
             sayReminder(low)
             return
         }
-        val now = System.currentTimeMillis()
-        if (now - lastWeatherCheckAt < WEATHER_CHECK_MS || now - lastRainHeadsUpAt < HeadsUp.RAIN_EVERY_MS) return
-        lastWeatherCheckAt = now
         scope.launch {
+            val clock = LocalDateTime.now()
+            val soon = withContext(Dispatchers.IO) {
+                Agenda.dueSoon(PhoneCalendar.events(this@NovaService, clock, clock.plusMinutes(Agenda.HEADS_UP_MINUTES + 1)), clock)
+            }
+            if (soon != null && Agenda.key(soon) !in calendarHeadsUps && testJob?.isActive != true && !inPhoneCall()) {
+                calendarHeadsUps += Agenda.key(soon)
+                val text = Agenda.headsUp(soon, clock)
+                EventLog.add("HEADS-UP", text)
+                sayReminder(text)
+                return@launch
+            }
+            val now = System.currentTimeMillis()
+            if (now - lastWeatherCheckAt < WEATHER_CHECK_MS || now - lastRainHeadsUpAt < HeadsUp.RAIN_EVERY_MS) return@launch
+            lastWeatherCheckAt = now
             val weather = withTimeoutOrNull(8_000) { runCatching { weatherHereOrNull() }.getOrNull() } ?: return@launch
             val text = HeadsUp.rain(weather, LocalDateTime.now()) ?: return@launch
             if (testJob?.isActive == true || inPhoneCall()) return@launch
@@ -1678,7 +1713,7 @@ class NovaService : Service() {
             command is Command.Navigate || command is Command.Traffic || command == Command.StopNavigation ||
             command == Command.ReadNotes || command == Command.DeleteNotes || command is Command.CancelReminder ||
             command is Command.AddEmergencyContact || command == Command.Sos || command == Command.WhoCalled ||
-            command is Command.Recall
+            command is Command.Recall || command is Command.CheckCalendar
 
     private suspend fun answerRightAway(command: Command): String = when (command) {
         Command.TellBattery -> {
@@ -1713,6 +1748,7 @@ class NovaService : Service() {
         Command.CancelReminders -> cancelReminders()
         Command.WhoCalled -> whoCalled()
         is Command.Recall -> recall(command)
+        is Command.CheckCalendar -> calendar(command)
         else -> whatIsPlaying()
     }
 

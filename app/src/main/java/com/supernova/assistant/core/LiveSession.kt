@@ -610,6 +610,12 @@ class LiveSession(
             Triple("query", "A topic or name to look for, e.g. Karim or Cox's Bazar", false),
             Triple("date", "One day as YYYY-MM-DD, e.g. for last Tuesday", false),
         )
+        tool(
+            "get_calendar",
+            "Get the user's calendar (Samsung Calendar and the others on the phone): what's on today or tomorrow, their " +
+                "next meeting, or whether they're free.",
+            Triple("day", "today, tomorrow, next (only the next event), or one day as YYYY-MM-DD; leave it out for what's coming up", false),
+        )
         tool("save_note", "Save a short note.", Triple("text", "The note", true))
         tool("read_notes", "Get the user's saved notes, to read them aloud.")
         tool("list_reminders", "Get the user's upcoming reminders and timers.")

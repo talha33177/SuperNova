@@ -14,6 +14,8 @@ data class BriefingInfo(
     val missedCalls: List<MissedCall> = emptyList(),
     /** Who your unread personal messages are from, oldest first: a name once per message. */
     val messagesFrom: List<String> = emptyList(),
+    /** Your next calendar event, when it starts within three hours (see Agenda.nextSoon). */
+    val nextEvent: CalendarEvent? = null,
     /** Your next reminder in the coming two hours: when, and what. */
     val nextReminder: Pair<LocalDateTime, String>? = null,
     /** The phone's battery, in percent. */
@@ -36,6 +38,7 @@ object Briefing {
         calls(info.missedCalls)?.let { parts += it }
         val messages = messages(info.messagesFrom)
         messages?.let { parts += it }
+        info.nextEvent?.let { parts += Agenda.briefing(it, info.now) }
         info.nextReminder?.let { (at, text) -> parts += "Reminder at ${TimeWords.clock(at.hour, at.minute)}: ${text.trim().trimEnd('.')}." }
         info.battery?.takeIf { it < LOW_BATTERY }?.let { parts += "Your phone battery is at $it percent." }
         if (parts.size == 1) parts += "SuperNova is ready."

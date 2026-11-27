@@ -39,6 +39,9 @@ object LocalParser {
             "forty|forty five|fifty|sixty|ninety|half an?) (?<unit>minutes?|mins?|hours?|hrs?)"
     private const val CLOCK = "(?<hour>\\d{1,2})(?:[:.](?<minute>\\d{2}))?(?: ?(?<ampm>am|pm))?(?: o'?clock)?"
     private const val CONNECTOR = "(?: (?:to|that|about))?"
+    private const val CALENDAR = "(?:calendar|schedule|agenda)"
+    private const val DAY = "(?<day>today|tonight|tomorrow|(?:the )?day after tomorrow|this (?:morning|afternoon|evening)|" +
+        "(?:on )?(?:this |next )?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))"
 
     private val rules: List<Rule> = listOf(
         Rule("(?:cancel|never ?mind|forget it|nothing|no thanks|that's all|thats all)") { Command.Cancel },
@@ -145,6 +148,26 @@ object LocalParser {
                 "(?:(?:any|do i have any|did i (?:get|have|miss) any|read(?: me)?|check|tell me|what are)(?: my)? )?missed calls?|" +
                 "did (?:anyone|anybody|someone|somebody) (?:call|ring)(?: me)?(?: (?:today|just now|earlier))?)",
         ) { Command.WhoCalled },
+
+        // Calendar (the phone reads it: Samsung Calendar and any other calendar on the phone)
+        Rule(
+            "(?:(?:$WHAT|when(?:'s| is)) (?:my |the )?next|(?:my )?next) (?:event|meeting|appointment|thing)(?: on (?:my |the )?$CALENDAR)?|" +
+                "$WHAT next on (?:my |the )?$CALENDAR",
+        ) { Command.CheckCalendar("next") },
+        Rule(
+            "(?:$WHAT (?:on|happening|planned)|what do i have(?: on| planned)?|what have i got(?: on)?|" +
+                "(?:do i have|have i got|is there) anything(?: on| planned)?|anything(?: on| planned)?|am i (?:free|busy))" +
+                "(?: (?:on |in )?(?:my |the )?$CALENDAR)?(?: for)? $DAY",
+        ) { m -> calendar(m) },
+        Rule("(?:(?:$WHAT|check|read|open|tell me|show me)(?: me)? )?(?:my |the )?$CALENDAR(?: for| like)?(?: $DAY)?(?: like)?") { m -> calendar(m) },
+        Rule(
+            "(?:$WHAT on (?:my |the )?$CALENDAR|what do i have (?:coming up|planned)|how(?:'s| is| does) my day(?: looking| look)?(?: like)?|" +
+                "what does my day look like|$WHAT my day like)(?: $DAY)?",
+        ) { m -> calendar(m) },
+        Rule(
+            "(?:do i have|have i got|are there|is there|any)(?: any)? (?:meetings?|events?|appointments?|plans)" +
+                "(?: on| planned| coming up)?(?: (?:for )?$DAY)?",
+        ) { m -> calendar(m) },
 
         // Calls
         Rule("(?:call|phone|ring|dial)(?: up)? $NAME$SIM") { m -> call(m) },
@@ -270,6 +293,9 @@ object LocalParser {
         }
         return Command.Call(name, sim)
     }
+
+    /** A calendar question about the day it names ("on Monday" becomes "monday"), or what's coming up. */
+    private fun calendar(m: MatchResult): Command = Command.CheckCalendar(m.named("day")?.lowercase()?.removePrefix("on "))
 
     private fun timer(m: MatchResult): Command? =
         durationMinutes(m.named("amount") ?: return null, m.named("unit") ?: return null)?.let { Command.SetTimer(it) }

@@ -39,7 +39,10 @@ object LooseParser {
                 (has("volume", "sound") && has("down", "lower", "less", "decrease", "reduce", "low")) ->
                 Command.Volume(up = false)
 
-            // Information
+            // Information. The calendar comes before the time and date: "what time is my meeting?"
+            has("calendar", "schedule", "agenda", "meeting", "meetings", "appointment", "appointments", "event", "events") &&
+                !has("add", "create", "make", "set", "book", "new", "put", "move", "cancel", "delete", "remind", "reminder", "call", "text", "message", "tell") ->
+                Command.CheckCalendar(day(text, words))
             has("battery", "charge", "charging") -> Command.TellBattery
             has("weather", "rain", "raining", "forecast", "temperature", "umbrella", "raincoat", "sunny", "cloudy") ->
                 Command.Weather(weatherPlace.find(text)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotEmpty() }?.let(::titleCase))
@@ -69,6 +72,19 @@ object LooseParser {
             // Calls: the words left over after the call words are the name.
             has("call", "ring", "dial") -> callName(text)?.let { Command.Call(it) }
 
+            else -> null
+        }
+    }
+
+    /** The day a calendar question is about, in the words [Agenda.dayOf] reads; null for what's coming up. */
+    private fun day(text: String, words: Set<String>): String? {
+        val weekday = listOf("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday").firstOrNull { it in words }
+        return when {
+            "day after tomorrow" in text -> "day after tomorrow"
+            "tomorrow" in words -> "tomorrow"
+            "today" in words || "tonight" in words -> "today"
+            weekday != null -> if ("next" in words) "next $weekday" else weekday
+            "next" in words -> "next"
             else -> null
         }
     }

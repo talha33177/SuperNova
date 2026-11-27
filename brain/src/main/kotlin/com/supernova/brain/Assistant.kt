@@ -334,6 +334,7 @@ class Assistant(
         Command.CallBack -> missedCall()?.let { callBack(it.caller) } ?: NovaReply("I don't know who called last.")
         Command.WhoCalled -> NovaReply("", listOf(command)) // the phone has the call log
         is Command.Recall -> NovaReply("", listOf(command)) // the phone has the diary and earlier conversations
+        is Command.CheckCalendar -> NovaReply("", listOf(command)) // the phone has the calendar
         // Starting music or skipping a song hands the audio back to the music, so Nova stops listening.
         is Command.Media -> NovaReply(
             mediaSpeech(command.action),

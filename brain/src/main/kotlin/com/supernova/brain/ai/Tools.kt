@@ -96,6 +96,13 @@ object Tools {
         tool("save_note", "Save a short note for the user.") {
             string("text", "The note", required = true)
         }
+        tool(
+            "get_calendar",
+            "Get the user's calendar (Samsung Calendar and every other calendar on the phone). Use it for what's on " +
+                "today or tomorrow, their next meeting, or whether they're free.",
+        ) {
+            string("day", "today, tomorrow, next (only the next event), or one day as YYYY-MM-DD; leave it out for what's coming up")
+        }
         tool("get_battery", "Tell the phone's battery level.")
     }
 
@@ -141,6 +148,7 @@ object Tools {
         "call_back" -> Command.CallBack
         "who_called" -> Command.WhoCalled
         "recall" -> Command.Recall(args.text("query"), args.text("date")).takeIf { it.query != null || it.date != null }
+        "get_calendar" -> Command.CheckCalendar(args.text("day"))
         "get_battery" -> Command.TellBattery
         else -> null
     }

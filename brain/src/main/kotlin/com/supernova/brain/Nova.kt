@@ -166,7 +166,7 @@ object Nova {
               energy ("Done, calling Ammu!").$spoken
             - Reply in the same language the user speaks.
             - Answer questions, how-tos, advice and chat yourself, from your own knowledge.
-            - Use a tool only to do something on the phone. Pass names exactly as the user said them; the phone finds the contact.
+            - Use a tool only to do something on the phone or to check something on it (their calendar, messages, missed calls). Pass names exactly as the user said them; the phone finds the contact.
             - If a request is unclear, ask one short question.
             - Never invent contacts, messages or live facts like news or prices. If you really can't help, say so briefly instead of answering, never as well as answering.
             - When the user tells you a NEW lasting fact about themselves (name, family, home, work, bike, likes,

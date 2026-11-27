@@ -58,6 +58,12 @@ sealed interface Command {
      * on one day ([date], YYYY-MM-DD). The phone has them, so the phone answers.
      */
     data class Recall(val query: String? = null, val date: String? = null) : Command
+
+    /**
+     * "What's on today?", "Anything tomorrow?", "What's my next meeting?": your calendar for one [day] (today,
+     * tomorrow, a weekday or YYYY-MM-DD; see Agenda.dayOf), or what's next when it's null. The phone answers.
+     */
+    data class CheckCalendar(val day: String? = null) : Command
     data object Cancel : Command
 
     // Memory

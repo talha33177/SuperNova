@@ -67,6 +67,7 @@ class MainActivity : ComponentActivity() {
         add(Manifest.permission.ACCESS_FINE_LOCATION) // for sharing where you are (approximate is fine too)
         add(Manifest.permission.SEND_SMS) // for texting and sharing your location
         add(Manifest.permission.READ_CALL_LOG) // who's calling, missed calls, "call them back"
+        add(Manifest.permission.READ_CALENDAR) // "what's on today?", and your next event in the ride briefing
         if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
     }.toTypedArray()
 
@@ -342,6 +343,7 @@ class MainActivity : ComponentActivity() {
         Manifest.permission.ACCESS_COARSE_LOCATION -> "Location (for weather and sharing where you are)"
         Manifest.permission.SEND_SMS -> "SMS (for texting by voice)"
         Manifest.permission.READ_CALL_LOG -> "Call log (to say who called)"
+        Manifest.permission.READ_CALENDAR -> "Calendar (for what's on today)"
         Manifest.permission.POST_NOTIFICATIONS -> "Notifications"
         else -> permission.substringAfterLast('.')
     }
