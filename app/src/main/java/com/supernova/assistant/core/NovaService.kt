@@ -356,6 +356,7 @@ class NovaService : Service() {
             missedCall = ::recentMissedCall,
             busyCaller = ::busyCaller,
             busyCallText = { note -> com.supernova.brain.BusyMessage.forCall(NovaSettings.busyReplyTemplate(this), yourName(), note) },
+            usualSim = ::simFromHistory,
         )
         EventLog.add("AI", if (providers.isEmpty()) "No AI key saved, so built-in commands only" else "AI: ${providers.joinToString(", then ")}")
     }
@@ -2187,6 +2188,23 @@ class NovaService : Service() {
 
     /** The phone's SIM cards, so Nova can ask which one to use when the phone has no default. */
     @SuppressLint("MissingPermission") // READ_PHONE_STATE is granted in Setup
+    /** The SIM your call history points to for [number] (see CallWatch.usualSim), so Nova needn't ask. */
+    private fun simFromHistory(number: String?): Int? {
+        val telecom = getSystemService(TelecomManager::class.java)
+        val slotOf = mutableMapOf<String, Int>()
+        for (slot in 1..2) {
+            simAccount(telecom, slot)?.id?.let { slotOf[it] = slot }
+            runCatching { getSystemService(SubscriptionManager::class.java).getActiveSubscriptionInfoForSimSlotIndex(slot - 1) }
+                .getOrNull()?.let { info ->
+                    slotOf[info.subscriptionId.toString()] = slot
+                    info.iccId?.takeIf { it.isNotBlank() }?.let { slotOf[it] = slot }
+                }
+        }
+        val guess = CallWatch.usualSim(this, number, slotOf) ?: return null
+        EventLog.add("CALL", "Using SIM ${guess.sim} without asking: ${guess.why}")
+        return guess.sim
+    }
+
     private fun phoneSims(): Sims {
         val active = runCatching { getSystemService(SubscriptionManager::class.java).activeSubscriptionInfoList }
             .getOrNull().orEmpty().sortedBy { it.simSlotIndex }

@@ -72,6 +72,11 @@ class Assistant(
     private val busyCaller: () -> Caller? = { null },
     /** Your busy message for someone whose call you missed, with a note added. */
     private val busyCallText: (note: String?) -> String = { BusyMessage.forCall(null, null, it) },
+    /**
+     * The SIM you'd use for [number], from your call history: the one you last used with them, or the one
+     * you use for nearly all calls. Null when there's no clear answer (then Nova asks).
+     */
+    private val usualSim: (number: String?) -> Int? = { null },
 ) {
     private sealed interface Pending {
         data class ChooseContact(val command: Command, val options: List<Contact>) : Pending
@@ -461,11 +466,16 @@ class Assistant(
         return ask(Command.Call(match.contact.name), "Do you want to call ${match.contact.name}?")
     }
 
-    /** Calls [call] once its number is known: on the SIM you said, the one Nova remembers for them, or she asks which. */
+    /**
+     * Calls [call] once its number is known: on the SIM you said, the one Nova remembers for them, the one
+     * your call history points to, or she asks which. She says which SIM, so a wrong guess is easy to notice
+     * (and "call Faisal on SIM 2" fixes it for good). Asking every time was a question too many on the road.
+     */
     private fun dial(call: Command.Call): NovaReply {
         val phoneSims = sims()
         call.sim?.let { simMemory.remember(call.contact, it) }
-        val sim = call.sim ?: simMemory.simFor(call.contact)?.takeIf { it <= phoneSims.names.size }
+        val sim = (call.sim ?: simMemory.simFor(call.contact) ?: if (phoneSims.needsChoice) usualSim(call.number) else null)
+            ?.takeIf { it <= phoneSims.names.size }
         val withSim = call.copy(sim = sim)
         if (withSim.sim == null && phoneSims.needsChoice) {
             // The phone would show its SIM picker, which you can't tap while riding, so ask instead.
@@ -473,8 +483,12 @@ class Assistant(
             val options = orList(phoneSims.names.mapIndexed { i, name -> "SIM ${i + 1}, $name" })
             return NovaReply("Calling ${call.contact}. Which SIM: $options?", expectsAnswer = true)
         }
-        return NovaReply("Calling ${call.contact}${withSim.sim?.let { " on SIM $it" } ?: ""}.", listOf(withSim), endsConversation = true)
+        val simWords = withSim.sim?.let { " on " + simName(phoneSims, it) } ?: ""
+        return NovaReply("Calling ${call.contact}$simWords.", listOf(withSim), endsConversation = true)
     }
+
+    /** "Grameenphone", or "SIM 2" when the phone doesn't name it. */
+    private fun simName(phoneSims: Sims, sim: Int): String = phoneSims.names.getOrNull(sim - 1)?.takeIf { it.isNotBlank() } ?: "SIM $sim"
 
     /** "Call them back": the number they called from, or for an app call, their number in your contacts. */
     private fun callBack(caller: Caller): NovaReply {
@@ -523,7 +537,7 @@ class Assistant(
                 pickSim(text, sims())?.let { sim ->
                     simMemory.remember(waiting.call.contact, sim)
                     NovaReply(
-                        "Calling ${waiting.call.contact} on SIM $sim. I'll remember that for next time.",
+                        "Calling ${waiting.call.contact} on ${simName(sims(), sim)}. I'll remember that for next time.",
                         listOf(waiting.call.copy(sim = sim)),
                         endsConversation = true,
                     )

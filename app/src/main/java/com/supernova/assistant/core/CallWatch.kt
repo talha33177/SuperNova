@@ -135,6 +135,55 @@ object CallWatch {
         return (phone + fromApps).sortedByDescending { it.at }.take(limit)
     }
 
+    /** The SIM your call history points to, and why (for the log). */
+    data class SimGuess(val sim: Int, val why: String)
+
+    /**
+     * The SIM (1 or 2) your call history points to for [number]: the one last used with that number, else
+     * the one used for at least 70 % of your calls in the last 60 days (5 or more). [slotOf] maps the call
+     * log's phone account to a SIM. Null when there's no clear answer, and then Nova asks.
+     */
+    fun usualSim(context: Context, number: String?, slotOf: Map<String, Int>): SimGuess? {
+        if (!hasCallLog(context) || slotOf.isEmpty()) return null
+        val wanted = number?.let(::lastDigits)?.takeIf { it.length >= 7 }
+        val since = System.currentTimeMillis() - 60L * 24 * 60 * 60_000
+        var forNumber: Int? = null
+        val outgoing = IntArray(3)
+        val unknown = mutableSetOf<String>()
+        runCatching {
+            context.contentResolver.query(
+                CallLog.Calls.CONTENT_URI,
+                arrayOf(CallLog.Calls.NUMBER, CallLog.Calls.PHONE_ACCOUNT_ID, CallLog.Calls.TYPE),
+                "${CallLog.Calls.DATE} >= ?",
+                arrayOf(since.toString()),
+                "${CallLog.Calls.DATE} DESC",
+            )?.use { c ->
+                var seen = 0
+                while (seen++ < 400 && c.moveToNext()) {
+                    val account = c.getString(1) ?: continue
+                    val slot = slotOf[account]
+                    if (slot == null) {
+                        unknown += account
+                        continue
+                    }
+                    if (forNumber == null && wanted != null && lastDigits(c.getString(0).orEmpty()) == wanted) forNumber = slot
+                    if (c.getInt(2) == CallLog.Calls.OUTGOING_TYPE) outgoing[slot]++
+                }
+            }
+        }.onFailure { EventLog.add("CALL", "Couldn't read the call log for the SIM: ${it.message}") }
+        if (unknown.isNotEmpty() && unknownAccountsLogged.add(unknown.sorted().joinToString())) {
+            EventLog.add("CALL", "Call log accounts that aren't a known SIM: ${unknown.joinToString()} (SIMs: ${slotOf.entries.joinToString { "${it.key}=${it.value}" }})")
+        }
+        forNumber?.let { return SimGuess(it, "the SIM you last used with this number") }
+        val total = outgoing[1] + outgoing[2]
+        val top = if (outgoing[1] >= outgoing[2]) 1 else 2
+        return if (total >= 5 && outgoing[top] * 10 >= total * 7) SimGuess(top, "${outgoing[top]} of your last $total calls") else null
+    }
+
+    private val unknownAccountsLogged = mutableSetOf<String>()
+
+    private fun lastDigits(number: String) = number.filter(Char::isDigit).takeLast(10)
+
     /** The newest call-log entry, for the log: what Android recorded for the call that just ended. */
     fun describeNewest(context: Context): String {
         if (!hasCallLog(context)) return "no call log permission"
