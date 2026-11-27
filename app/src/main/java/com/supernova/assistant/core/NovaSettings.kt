@@ -47,8 +47,8 @@ object NovaSettings {
     private const val NOVA_ON = "nova_on"
     private const val BUSY_REPLY = "busy_reply"
     private const val LIVE_VOICE = "live_voice"
-    // New name: the old list flagged a headset after one measurement and is ignored now.
-    private const val NARROWBAND_MICS = "narrowband_mic_strikes"
+    // New names: the old records flagged the R-01 helmet as phone-call quality for good, and are ignored now.
+    private const val NARROWBAND_MICS = "narrowband_mic_strikes_v2"
     private const val LIVE_VOICE_NAME = "live_voice_name"
     // New name, so everyone starts with the new default (off): "Hey Nova" must work without Bluetooth too.
     private const val SLEEP_WITHOUT_HEADSET = "sleep_without_headset_v2"
@@ -85,25 +85,38 @@ object NovaSettings {
     }
 
     /**
-     * Headsets whose mic was measured as phone-call quality twice in a row (on separate connections), so
-     * "Hey Nova" uses the phone mic with them. Once isn't enough: on 25 Nov 2026 the R-01 helmet's link came
-     * up in phone-call quality just once, and that single result kept "Hey Nova" off the helmet for days.
+     * Headsets whose mic only ever gives phone-call quality (twice in a row, on separate connections, and
+     * never full quality), like the HOCO EQ34 earbuds: "Hey Nova" uses the phone mic with them.
+     *
+     * A headset that has given full quality even once is never put here. The R-01 helmet's link comes back
+     * in phone-call quality after a call or a conversation now and then (25 and 27 Nov 2026), and putting it
+     * here kept "Hey Nova" on the pocketed phone mic, which can't hear you in a helmet. Nova never measured
+     * the helmet again, so it never recovered by itself.
      */
-    fun isNarrowbandMic(context: Context, device: String): Boolean = narrowbandStrikes(context, device) >= NARROWBAND_STRIKES
+    fun isNarrowbandMic(context: Context, device: String): Boolean =
+        !hadFullQualityMic(context, device) && narrowbandStrikes(context, device) >= NARROWBAND_STRIKES
 
-    /** Records one measurement of [device]'s mic. Full quality clears its record. */
+    /** True if [device]'s mic has given full quality at least once: it can, so a phone-call-quality link is a bad link. */
+    fun hadFullQualityMic(context: Context, device: String): Boolean = prefs(context).getBoolean("$FULL_QUALITY_MIC:$device", false)
+
+    /** Records one measurement of [device]'s mic. Full quality clears its record and marks it as able to. */
     fun noteMicQuality(context: Context, device: String, narrowband: Boolean): Int {
-        val p = prefs(context)
-        val key = NARROWBAND_MICS + ":" + device
         val strikes = if (narrowband) narrowbandStrikes(context, device) + 1 else 0
-        p.edit().putInt(key, strikes).remove(OLD_NARROWBAND_MICS).apply()
+        prefs(context).edit()
+            .putInt("$NARROWBAND_MICS:$device", strikes)
+            .apply { if (!narrowband) putBoolean("$FULL_QUALITY_MIC:$device", true) }
+            .remove(OLD_NARROWBAND_MICS)
+            .remove("$OLD_NARROWBAND_STRIKES:$device")
+            .apply()
         return strikes
     }
 
     private fun narrowbandStrikes(context: Context, device: String): Int =
-        prefs(context).getInt(NARROWBAND_MICS + ":" + device, 0)
+        prefs(context).getInt("$NARROWBAND_MICS:$device", 0)
 
     private const val OLD_NARROWBAND_MICS = "narrowband_mics"
+    private const val OLD_NARROWBAND_STRIKES = "narrowband_mic_strikes" // locked the R-01 on 27 Nov: everyone starts afresh
+    private const val FULL_QUALITY_MIC = "full_quality_mic"
     private const val NARROWBAND_STRIKES = 2
 
     /** Test: talk through Gemini Live (voice in, voice out) instead of the recognizer + AI + voice engine. */
