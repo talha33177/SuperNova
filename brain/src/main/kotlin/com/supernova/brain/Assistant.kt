@@ -485,8 +485,8 @@ class Assistant(
             }
         is Pending.Confirm -> when {
             // A confirmed call still goes through the normal steps (finding the number, choosing a SIM).
-            confirms(text) && waiting.command is Command.Call -> perform(waiting.command, now)
-            confirms(text) -> NovaReply(
+            confirms(text, waiting.command) && waiting.command is Command.Call -> perform(waiting.command, now)
+            confirms(text, waiting.command) -> NovaReply(
                 doneSpeech(waiting.command),
                 listOf(waiting.command),
                 // Google Maps takes over the audio; an emergency call goes out straight away.
@@ -517,8 +517,15 @@ class Assistant(
             }
     }
 
-    /** "yes", and also "yes send it", "ok go ahead", "haan pathao", but never "yes but change it". */
-    private fun confirms(text: String) = Answers.isYes(text) || HeardYes.matches(text)
+    /**
+     * "yes", and also "yes send it", "ok go ahead", "haan pathao", but never "yes but change it". Sending
+     * something to another person takes a clear yes: "Okay, so what did it say?" starts like one but isn't.
+     */
+    private fun confirms(text: String, command: Command) =
+        Answers.isYes(text) || if (sendsToSomeone(command)) HeardYes.isClearYes(text) else HeardYes.matches(text)
+
+    private fun sendsToSomeone(command: Command) =
+        command is Command.SendText || command is Command.Reply || command is Command.SendBusyReply || command is Command.ShareLocation
 
     private fun startsWithYes(text: String) =
         Regex("^(?:yes|yeah|yep|yup|sure|ok|okay|go ahead|please)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text.trim())

@@ -107,9 +107,45 @@ object HeardYes {
     private val banglaNo = Regex("(?<![\\p{L}\\p{M}])(?:না|নাহ|দাঁড়াও|থামো|বাদ)(?![\\p{L}\\p{M}])")
 
     fun matches(heard: String): Boolean {
-        val t = heard.lowercase().replace('’', '\'').replace(Regex("[^\\p{L}\\p{M}' ]"), " ").replace(Regex("\\s+"), " ").trim()
+        val t = normalize(heard)
         if (t.isEmpty()) return false
         if (notYes.containsMatchIn(t) || banglaNo.containsMatchIn(t)) return false
         return yes.containsMatchIn(t) || banglaYes.containsMatchIn(t)
     }
+
+    /**
+     * A clear yes before Nova sends something to another person: an answer made only of yes-words, like
+     * "Yes.", "Okay, that's fine.", "yes send it" or "haan pathao". Not a sentence that merely starts with
+     * one, which is how the user often starts talking ("Okay, so I'm a software engineer.", "Yes, I want to…"
+     * in the Live transcripts of 25–26 Nov 2026), not a question, and never a no or a change.
+     */
+    fun isClearYes(heard: String): Boolean {
+        if (heard.trim().endsWith("?")) return false
+        val t = normalize(heard)
+        if (t.isEmpty() || notYes.containsMatchIn(t) || banglaNo.containsMatchIn(t)) return false
+        val words = t.split(' ').map { it.trim('\'') }.filter { it.isNotEmpty() }
+        if (words.any { it !in yesWords && it !in aroundYes }) return false
+        return words.any { it in yesWords } || yesPairs.any { it in t }
+    }
+
+    private fun normalize(heard: String) =
+        heard.lowercase().replace('’', '\'').replace(Regex("[^\\p{L}\\p{M}' ]"), " ").replace(Regex("\\s+"), " ").trim()
+
+    /** Words that say yes on their own. */
+    private val yesWords = setOf(
+        "yes", "yeah", "yep", "yup", "yah", "ya", "yea", "sure", "ok", "okay", "okey", "alright", "correct", "right",
+        "fine", "absolutely", "definitely", "send", "haan", "han", "ha", "haa", "hae", "hya", "ji", "jee",
+        "thikache", "pathao", "pathiye", "pathay", "হ্যাঁ", "হ্যা", "হাঁ", "হা", "জি", "পাঠাও", "পাঠিয়ে", "পাঠান", "ওকে",
+    )
+
+    /** Two words that say yes together. */
+    private val yesPairs = listOf("go ahead", "do it", "of course", "all right", "thik ache", "ঠিক আছে")
+
+    /** Small words a clear yes may have around it: "send it please", "that's fine", "sure, thanks Nova", "haan bhai". */
+    private val aroundYes = setOf(
+        "it", "that", "that's", "thats", "it's", "its", "this", "the", "message", "msg", "text", "reply", "location",
+        "my", "him", "her", "them", "now", "then", "just", "totally", "please", "pls", "thanks", "thank", "you", "nova",
+        "and", "go", "ahead", "do", "of", "course", "all", "good", "great", "perfect", "cool", "thik", "ache", "dao",
+        "den", "dio", "bhai", "vai", "ঠিক", "আছে", "দাও", "দিন", "ভাই",
+    )
 }

@@ -57,7 +57,8 @@ import android.media.MediaMetadata
 import android.os.BatteryManager
 import com.supernova.brain.Assistant
 import com.supernova.brain.BanglaText
-import com.supernova.brain.HeardYes
+import com.supernova.brain.LiveHeard
+import com.supernova.brain.SendConfirmation
 import com.supernova.brain.ai.ChatMessage
 import com.supernova.brain.ai.LlmBrain
 import kotlinx.coroutines.awaitAll
@@ -291,8 +292,8 @@ class NovaService : Service() {
     @Volatile private var readingMessagesAloud = false
     private fun takeInboxFlag() = readingMessagesAloud.also { readingMessagesAloud = false }
 
-    /** A message, reply or busy message Gemini Live wants to send, read out and waiting for your yes. */
-    private class LiveDraft(val command: Command, val target: InMessage?, val readOutAt: Long)
+    /** A message, reply or busy message Gemini Live wants to send, waiting for your yes. [draftedAt]: elapsedRealtime. */
+    private class LiveDraft(val command: Command, val target: InMessage?, val draftedAt: Long)
     private var liveDraft: LiveDraft? = null
     private var callState = TelephonyManager.CALL_STATE_IDLE
 
@@ -1180,22 +1181,30 @@ class NovaService : Service() {
     /**
      * A text, reply, busy message or location that Gemini Live wants to send. Gemini can't be trusted to
      * ask first (on 26 Nov it was told not to for the busy message), so the phone enforces it: the first
-     * call sends nothing and hands back the exact words to read out; a second call sends exactly those
-     * words, and only if what you said since then is a clear yes.
+     * call sends nothing and hands back the exact words to read out; a later call sends exactly those
+     * words, and only if your answer after Nova finished reading them out is a clear yes (SendConfirmation).
      */
     private suspend fun liveSend(tool: String, command: Command, toCarryOut: MutableList<Command>): String {
         val draft = liveDraft
         val session = liveSession
-        if (draft != null && session != null && draft.command::class == command::class && heardYesSince(session, draft.readOutAt)) {
-            liveDraft = null
-            EventLog.add("LIVE", "You said yes, so Nova sends what she read out")
-            return when (val c = draft.command) {
-                is Command.Reply -> sendReply(c.text, draft.target)
-                is Command.SendBusyReply -> sendBusyReply(c.note, draft.target)
-                else -> {
-                    val reply = assistant.runConfirmed(c)
-                    if (reply.expectsAnswer) reply.speech else answerFor(reply, toCarryOut).ifBlank { "Done." }
+        if (draft != null && session != null && draft.command::class == command::class) {
+            if (heardYesSince(session, draft.draftedAt)) {
+                liveDraft = null
+                EventLog.add("LIVE", "You said yes, so Nova sends what she read out")
+                return when (val c = draft.command) {
+                    is Command.Reply -> sendReply(c.text, draft.target)
+                    is Command.SendBusyReply -> sendBusyReply(c.note, draft.target)
+                    else -> {
+                        val reply = assistant.runConfirmed(c)
+                        if (reply.expectsAnswer) reply.speech else answerFor(reply, toCarryOut).ifBlank { "Done." }
+                    }
                 }
+            }
+            if (command == draft.command) {
+                // The same message, but no clear yes since she read it out: she asks again, and it stays unsent.
+                liveDraft = LiveDraft(command, draft.target, SystemClock.elapsedRealtime())
+                return "NOT SENT: the user hasn't clearly said yes since you read it out. Ask \"Shall I send it?\" " +
+                    "again, and call $tool again only after a clear yes."
             }
         }
         val target = MessageInbox.current
@@ -1226,16 +1235,20 @@ class NovaService : Service() {
     }
 
     /**
-     * True if what you said since Nova read the message out is a clear yes. Google writes down your words
-     * a moment after it decides you've finished, so this waits briefly for them.
+     * True if your answer after Nova read out the message drafted at [draftedAt] is a clear yes. Google
+     * writes down your words a moment after it decides you've finished, so this waits briefly for them,
+     * and until nothing new has come for 0.3 s, so "Okay…" isn't taken as a yes before "…so what did it say?".
      */
-    private suspend fun heardYesSince(session: LiveSession, since: Long): Boolean {
+    private suspend fun heardYesSince(session: LiveSession, draftedAt: Long): Boolean {
         val until = SystemClock.elapsedRealtime() + 1_500
         while (true) {
-            val heard = session.heardSince(since)
-            if (HeardYes.matches(heard)) return true
-            if (SystemClock.elapsedRealtime() >= until) {
-                EventLog.add("LIVE", "Not sending: no clear yes heard (\"${heard.trim()}\")")
+            val timeline = session.timeline()
+            val now = SystemClock.elapsedRealtime()
+            val settled = timeline.lastOrNull { it is LiveHeard.You }?.let { now - it.at >= 300 } ?: true
+            if ((settled || now >= until) && SendConfirmation.saidYes(timeline, draftedAt)) return true
+            if (now >= until) {
+                val answer = SendConfirmation.lastAnswer(timeline, draftedAt)
+                EventLog.add("LIVE", "Not sending: no clear yes after Nova read it out (${answer?.let { "\"$it\"" } ?: "no answer yet"})")
                 return false
             }
             delay(100)

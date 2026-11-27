@@ -26,6 +26,7 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import com.supernova.brain.LanguageGuard
+import com.supernova.brain.LiveHeard
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -73,11 +74,24 @@ class LiveSession(
     @Volatile
     var endAfterThisTurn = false
 
-    /** What you said, piece by piece, with when Google wrote it down. */
-    private val heard = java.util.concurrent.ConcurrentLinkedDeque<Pair<Long, String>>()
+    /** What you said, piece by piece as Google wrote it down, and when Nova finished speaking, in order. */
+    private val heard = java.util.concurrent.ConcurrentLinkedDeque<LiveHeard>()
 
-    /** Everything you said since [time] (SystemClock.elapsedRealtime()). */
-    fun heardSince(time: Long): String = heard.filter { it.first >= time }.joinToString("") { it.second }
+    /** Everything noted in [heard] so far, for deciding whether you said yes (see SendConfirmation). */
+    fun timeline(): List<LiveHeard> = heard.toList()
+
+    private fun note(event: LiveHeard) {
+        heard.addLast(event)
+        while (heard.size > 300) heard.pollFirst()
+    }
+
+    /** Nova's voice came in the turn so far; then [turnEnded] once Google says the turn is complete. */
+    @Volatile
+    private var spokeThisTurn = false
+
+    /** Nova's turn is complete: the end of her voice is noted once it has finished playing (see [playVoice]). */
+    @Volatile
+    private var turnEnded = false
 
     private val client = OkHttpClient.Builder().readTimeout(0, TimeUnit.MILLISECONDS).pingInterval(20, TimeUnit.SECONDS).build()
 
@@ -118,9 +132,13 @@ class LiveSession(
             override fun onMessage(webSocket: WebSocket, text: String) {
                 val event = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return
                 // Noted here, as it arrives: a phone action waiting for your "yes" can't wait for the event loop.
-                (event["serverContent"] as? JsonObject)?.get("inputTranscription")?.let { it as? JsonObject }?.text()?.let {
-                    heard.addLast(SystemClock.elapsedRealtime() to it)
-                    while (heard.size > 200) heard.pollFirst()
+                (event["serverContent"] as? JsonObject)?.let { content ->
+                    (content["inputTranscription"] as? JsonObject)?.text()?.let { note(LiveHeard.You(SystemClock.elapsedRealtime(), it)) }
+                    if (content["modelTurn"] != null) spokeThisTurn = true
+                    if ((content["turnComplete"] as? JsonPrimitive)?.booleanOrNull == true && spokeThisTurn) {
+                        spokeThisTurn = false
+                        turnEnded = true
+                    }
                 }
                 events.trySend(event)
             }
@@ -358,6 +376,12 @@ class LiveSession(
         track.play()
         try {
             while (running || playback.isNotEmpty()) {
+                // Her turn is over and her last word has played (plus the echo tail): from now on, what you say
+                // is your answer to it.
+                if (turnEnded && playback.isEmpty() && SystemClock.elapsedRealtime() >= speakingUntil) {
+                    turnEnded = false
+                    note(LiveHeard.NovaDone(SystemClock.elapsedRealtime()))
+                }
                 if (flushSpeaker) {
                     track.pause()
                     track.flush()
@@ -415,12 +439,25 @@ class LiveSession(
         }
     }.toString()
 
-    /** The phone actions Gemini may ask for (Gemini's own schema format). */
+    /**
+     * The phone actions Gemini may ask for (Gemini's own schema format). On gemini-3.8-live, actions don't
+     * make Gemini wait by default (it can talk on before the phone answers), so the ones that send something
+     * to someone are marked [blocking]: Gemini waits for the phone's answer, such as "NOT SENT YET, read
+     * this out". Only in the full setup, so the basic one stays exactly as it was known to work.
+     */
     private fun tools(): JsonArray = buildJsonArray {
-        fun tool(name: String, description: String, vararg params: Triple<String, String, Boolean>, enums: Map<String, List<String>> = emptyMap(), ints: Set<String> = emptySet()) {
+        fun tool(
+            name: String,
+            description: String,
+            vararg params: Triple<String, String, Boolean>,
+            enums: Map<String, List<String>> = emptyMap(),
+            ints: Set<String> = emptySet(),
+            blocking: Boolean = false,
+        ) {
             addJsonObject {
                 put("name", name)
                 put("description", description)
+                if (blocking && fullSetup) put("behavior", "BLOCKING")
                 if (params.isNotEmpty()) {
                     putJsonObject("parameters") {
                         put("type", "OBJECT")
@@ -474,16 +511,19 @@ class LiveSession(
             "send_text",
             "Send an SMS to a contact.$twoSteps",
             Triple("contact", "The contact's name as the user said it", true), Triple("text", "The message", true),
+            blocking = true,
         )
         tool(
             "reply_to_message",
             "Reply to the message Nova just read aloud.$twoSteps",
             Triple("text", "The reply, in the user's words", true),
+            blocking = true,
         )
         tool(
             "share_location",
             "Text the user's current location (a map link) to a contact.$twoSteps",
             Triple("contact", "The contact's name as the user said it", true),
+            blocking = true,
         )
         tool(
             "send_busy_reply",
@@ -491,6 +531,7 @@ class LiveSession(
                 "sent the message just read. Use it when the user says send the busy message, tell them I'm riding, or send a " +
                 "professional or AI reply.$twoSteps",
             Triple("note", "Anything extra the user wants to add, in their words (e.g. I'll call after 6)", false),
+            blocking = true,
         )
         tool("save_note", "Save a short note.", Triple("text", "The note", true))
         tool("read_notes", "Get the user's saved notes, to read them aloud.")
@@ -501,6 +542,7 @@ class LiveSession(
             "emergency",
             "The user is in danger or had an accident: texts their location to their emergency contacts and calls the first. " +
                 "Ask once \"Shall I alert your emergency contacts?\" unless they clearly asked for it.",
+            blocking = true,
         )
     }
 
