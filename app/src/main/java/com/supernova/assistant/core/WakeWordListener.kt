@@ -35,9 +35,12 @@ class WakeWordListener(private val context: Context, private val onWake: (String
     @Volatile
     var onSilentMic: (() -> Unit)? = null
 
-    /** Called (once) when the headset's mic turns out to be phone-call quality, which "Hey Nova" can't use. */
+    /**
+     * Called (once per start) with the headset mic's measured quality: true for phone-call quality,
+     * which "Hey Nova" can't use.
+     */
     @Volatile
-    var onNarrowband: (() -> Unit)? = null
+    var onMicQuality: ((narrowband: Boolean) -> Unit)? = null
 
     fun start() {
         if (listening) return
@@ -131,7 +134,7 @@ class WakeWordListener(private val context: Context, private val onWake: (String
                     quality.add(chunk, read)
                     if (quality.decided) {
                         EventLog.add("WAKE", "Headset mic quality: ${"%.3f".format(quality.highShare * 100)} % above 4 kHz (${if (quality.narrowband) "phone-call quality" else "full quality"})")
-                        if (quality.narrowband) onNarrowband?.invoke()
+                        onMicQuality?.invoke(quality.narrowband)
                     }
                 }
                 if (levelCount >= SAMPLE_RATE * 20) { // every 20 seconds: how loud the mic is

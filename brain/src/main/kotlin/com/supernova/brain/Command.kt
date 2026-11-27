@@ -53,6 +53,12 @@ sealed interface Command {
 
     /** Forget facts mentioning [about], or the last one when null ("forget that"). */
     data class Forget(val about: String?) : Command
+
+    /**
+     * The AI forgets one saved fact that's wrong or out of date, quoted from what Nova knows. Unlike
+     * [Forget] it only removes that one fact, so correcting "office hours" keeps "My office is in Gulshan".
+     */
+    data class ForgetFact(val fact: String) : Command
     data object WhatDoYouKnow : Command
     data object WhatIsMyName : Command
 

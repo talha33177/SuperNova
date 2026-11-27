@@ -73,6 +73,12 @@ class LiveSession(
     @Volatile
     var endAfterThisTurn = false
 
+    /** What you said, piece by piece, with when Google wrote it down. */
+    private val heard = java.util.concurrent.ConcurrentLinkedDeque<Pair<Long, String>>()
+
+    /** Everything you said since [time] (SystemClock.elapsedRealtime()). */
+    fun heardSince(time: Long): String = heard.filter { it.first >= time }.joinToString("") { it.second }
+
     private val client = OkHttpClient.Builder().readTimeout(0, TimeUnit.MILLISECONDS).pingInterval(20, TimeUnit.SECONDS).build()
 
     /** Runs the conversation until it ends. False if Live couldn't be reached (use normal Nova instead). */
@@ -110,7 +116,13 @@ class LiveSession(
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull()?.let { events.trySend(it) }
+                val event = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return
+                // Noted here, as it arrives: a phone action waiting for your "yes" can't wait for the event loop.
+                (event["serverContent"] as? JsonObject)?.get("inputTranscription")?.let { it as? JsonObject }?.text()?.let {
+                    heard.addLast(SystemClock.elapsedRealtime() to it)
+                    while (heard.size > 200) heard.pollFirst()
+                }
+                events.trySend(event)
             }
 
             override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) = onMessage(webSocket, bytes.utf8())
@@ -438,33 +450,46 @@ class LiveSession(
         )
         tool("set_reminder", "Set a reminder. Give minutes_from_now or time.", Triple("text", "What to remind about", true), Triple("minutes_from_now", "Minutes from now", false), Triple("time", "24-hour HH:MM", false), ints = setOf("minutes_from_now"))
         tool("set_timer", "Start a countdown timer.", Triple("minutes", "How many minutes", true), ints = setOf("minutes"))
-        tool("read_messages", "Get the user's new messages, to read them aloud.")
+        tool(
+            "read_messages",
+            "Get the user's new messages, to read them aloud word for word (never summarise or guess what they mean). " +
+                "Call it again to hear more when it says more are waiting.",
+        )
         tool("navigate", "Start Google Maps directions.", Triple("place", "Where to, as the user said it (home, the office, a place)", true))
         tool("stop_navigation", "Stop Google Maps directions (stop the navigation, close the map, or the user arrived).")
         tool("check_traffic", "Compare routes to a place with live traffic.", Triple("place", "Where to", true))
         tool("get_battery", "Get the phone's battery level.")
         tool("remember_fact", "Save a NEW lasting fact about the user.", Triple("fact", "One short sentence in their words", true))
-        // These send something to another person: read it back and get a clear "yes" first.
+        tool(
+            "forget_fact",
+            "Forget one saved fact that's wrong, out of date, or that the user asked you to forget. For a correction, " +
+                "also call remember_fact with the new fact.",
+            Triple("fact", "The saved fact, copied exactly from what you know", true),
+        )
+        // These send something to another person. The phone sends nothing on the first call: it answers with the
+        // exact words to read out. Only a second call, after the user said yes, sends what was read out.
+        val twoSteps = " Call it as soon as the user asks: the phone replies with the exact words and recipient to read out " +
+            "word for word. Then ask \"Shall I send it?\" and call it again only after a clear yes."
         tool(
             "send_text",
-            "Send an SMS to a contact. First read the message back and get a clear yes from the user.",
+            "Send an SMS to a contact.$twoSteps",
             Triple("contact", "The contact's name as the user said it", true), Triple("text", "The message", true),
         )
         tool(
             "reply_to_message",
-            "Reply to the message Nova just read aloud. First read the reply back and get a clear yes.",
-            Triple("text", "The reply", true),
+            "Reply to the message Nova just read aloud.$twoSteps",
+            Triple("text", "The reply, in the user's words", true),
         )
         tool(
             "share_location",
-            "Text the user's current location (a map link) to a contact. Ask for a clear yes first.",
+            "Text the user's current location (a map link) to a contact.$twoSteps",
             Triple("contact", "The contact's name as the user said it", true),
         )
         tool(
             "send_busy_reply",
             "Send the user's polite message (\"I'm SuperNova, their AI assistant; they're riding and will text back soon\") to whoever " +
                 "sent the message just read. Use it when the user says send the busy message, tell them I'm riding, or send a " +
-                "professional or AI reply. No need to read it back or confirm.",
+                "professional or AI reply.$twoSteps",
             Triple("note", "Anything extra the user wants to add, in their words (e.g. I'll call after 6)", false),
         )
         tool("save_note", "Save a short note.", Triple("text", "The note", true))

@@ -6,8 +6,12 @@ package com.supernova.brain
  * she's saying) so the phone can stop her and ask again in English.
  */
 object LanguageGuard {
-    /** Scripts that are never English or Bangla: Devanagari (Hindi), Arabic, Cyrillic, Chinese, Japanese, Korean, Thai. */
-    private val otherScripts = Regex("[\\u0900-\\u097F\\u0600-\\u06FF\\u0400-\\u04FF\\u4E00-\\u9FFF\\u3040-\\u30FF\\uAC00-\\uD7AF\\u0E00-\\u0E7F]")
+    /**
+     * Scripts that are never English or Bangla: Devanagari (Hindi), Arabic, Cyrillic, Chinese, Japanese, Korean, Thai.
+     * Bangla's full stop "।" (and "॥") live in the Devanagari block, so they're left out: otherwise every
+     * Bangla sentence counted as Hindi and Nova was cut off mid-message.
+     */
+    private val otherScripts = Regex("[\\u0900-\\u0963\\u0966-\\u097F\\u0600-\\u06FF\\u0400-\\u04FF\\u4E00-\\u9FFF\\u3040-\\u30FF\\uAC00-\\uD7AF\\u0E00-\\u0E7F]")
 
     /** Letters English never needs (Spanish, Portuguese, French, German …). */
     private val foreignLetters = Regex("[¿¡ñãõçßäöüéèêëáàâíìîóòôúùû]", RegexOption.IGNORE_CASE)

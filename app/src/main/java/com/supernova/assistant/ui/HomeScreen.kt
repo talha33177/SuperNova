@@ -30,12 +30,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.supernova.assistant.core.ChatLine
 import com.supernova.assistant.core.NovaService
 
 /** The main screen: Nova's orb and status, anything left to set up, ideas to try, and the recent conversation. */
 @Composable
-fun HomeScreen(status: SetupStatus, actions: NovaActions, onOpenSettings: () -> Unit) {
+fun HomeScreen(status: SetupStatus, actions: NovaActions, onOpenSettings: () -> Unit, onOpenChat: () -> Unit) {
     val running by NovaService.running.collectAsState()
     val talking by NovaService.talking.collectAsState()
     val chat by NovaService.chat.collectAsState()
@@ -56,7 +55,9 @@ fun HomeScreen(status: SetupStatus, actions: NovaActions, onOpenSettings: () -> 
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    FilledTonalButton(onClick = onOpenSettings, shape = CircleShape) { Text("⚙  Settings") }
+                    FilledTonalButton(onClick = onOpenChat, shape = CircleShape) { Text("💬  Chat") }
+                    Box(Modifier.size(8.dp))
+                    FilledTonalButton(onClick = onOpenSettings, shape = CircleShape) { Text("⚙") }
                 }
             }
             item { Hero(running, talking, status, actions) }
@@ -67,14 +68,18 @@ fun HomeScreen(status: SetupStatus, actions: NovaActions, onOpenSettings: () -> 
                 item { TrySaying(status) }
             } else {
                 item {
-                    Text(
-                        "Recent conversation",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(top = 6.dp),
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
+                        Text(
+                            "Recent conversation",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = onOpenChat) { Text("Open chat ›") }
+                    }
                 }
-                items(chat.asReversed()) { line -> ChatBubble(line) }
+                // The newest few, newest first; the chat has the whole conversation.
+                items(chat.takeLast(RECENT_LINES).asReversed()) { line -> if (line.note) NoteLine(line) else ChatBubble(line) }
                 item { TrySaying(status) }
             }
         }
@@ -206,36 +211,5 @@ private fun TrySaying(status: SetupStatus) {
     }
 }
 
-@Composable
-private fun ChatBubble(line: ChatLine) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = if (line.fromNova) Arrangement.Start else Arrangement.End,
-        verticalAlignment = Alignment.Bottom,
-    ) {
-        if (line.fromNova) {
-            NovaOrb(OrbState.ON, size = 28.dp, onClick = {})
-            Box(Modifier.size(6.dp))
-        }
-        Surface(
-            color = if (line.fromNova) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.primaryContainer,
-            shape = RoundedCornerShape(
-                topStart = 18.dp,
-                topEnd = 18.dp,
-                bottomStart = if (line.fromNova) 4.dp else 18.dp,
-                bottomEnd = if (line.fromNova) 18.dp else 4.dp,
-            ),
-            modifier = Modifier.widthIn(max = 290.dp),
-        ) {
-            Column(Modifier.padding(horizontal = 14.dp, vertical = 9.dp)) {
-                Text(line.text, style = MaterialTheme.typography.bodyMedium)
-                Text(
-                    line.time + (line.via?.let { " · $it" } ?: ""),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.align(Alignment.End),
-                )
-            }
-        }
-    }
-}
+/** How many of the latest conversation lines the home screen shows. */
+private const val RECENT_LINES = 4

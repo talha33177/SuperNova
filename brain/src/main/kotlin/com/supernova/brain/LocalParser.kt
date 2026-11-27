@@ -118,8 +118,10 @@ object LocalParser {
         ) { Command.ReadMessages },
         // The polite busy message, before the reply rules ("reply with the busy message" isn't a reply text).
         Rule(
-            "(?:(?:send|give|use|reply with|respond with|reply|answer with)(?: (?:him|her|them|it))?(?: the| my| a| an)? " +
-                "(?:busy|riding|away|auto(?:matic)?|auto ?reply|professional|polite|ai|bike)(?: (?:message|reply|text|response|msg|answer))?)",
+            // "yes send my business": the recognizer often hears "busy message" as "business" (26 Nov 2026).
+            "(?:(?:yes|yeah|yep|sure)[,\\s]+)?(?:just )?" +
+                "(?:(?:send|give|use|reply with|respond with|reply|answer with)(?: (?:him|her|them|it))?(?: the| my| a| an)? " +
+                "(?:busy|business|riding|away|auto(?:matic)?|auto ?reply|professional|polite|ai|bike)(?: (?:message|reply|text|response|msg|answer))?)",
         ) { Command.SendBusyReply() },
         Rule(
             "(?:tell|text|message|let) (?:him|her|them)(?: know)? (?:that )?(?:i(?:'m| am) )?(?:riding|driving|on (?:my|the) (?:bike|way|road)|busy|on the road)" +

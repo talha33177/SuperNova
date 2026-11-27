@@ -56,7 +56,11 @@ import kotlinx.coroutines.withTimeoutOrNull
 import android.media.MediaMetadata
 import android.os.BatteryManager
 import com.supernova.brain.Assistant
+import com.supernova.brain.BanglaText
+import com.supernova.brain.HeardYes
+import com.supernova.brain.ai.ChatMessage
 import com.supernova.brain.ai.LlmBrain
+import kotlinx.coroutines.awaitAll
 import com.supernova.brain.ai.ProviderPool
 import com.supernova.brain.Command
 import com.supernova.brain.Contact
@@ -85,9 +89,6 @@ import java.util.Locale
 import kotlin.coroutines.resume
 import kotlin.random.Random
 
-/** One line of the recent conversation shown on the home screen. [via] is the AI service that answered, if any. */
-data class ChatLine(val fromNova: Boolean, val text: String, val time: String, val via: String? = null)
-
 /**
  * Nova mode: a foreground service with microphone access, so Nova keeps working after you lock
  * the phone. It listens for "Hey Nova", catches the headset's redial button, runs conversations,
@@ -110,6 +111,9 @@ class NovaService : Service() {
         private const val ACTION_STOP = "com.supernova.assistant.action.STOP"
         private const val ACTION_TEST = "com.supernova.assistant.action.TEST"
         private const val ACTION_TALK = "com.supernova.assistant.action.TALK"
+        private const val ACTION_TYPE = "com.supernova.assistant.action.TYPE"
+        private const val EXTRA_TEXT = "text"
+        private const val NEW_CONVERSATION_MS = 5 * 60_000L // typing after this long starts a new conversation
         private const val EXTRA_TEST = "test"
         private const val EXTRA_NUMBER = "number"
         private const val EXTRA_KEEP_ON = "keep_on"
@@ -118,6 +122,12 @@ class NovaService : Service() {
         private const val NOTIFICATION_ID = 1
         private const val COUNTDOWN_MS = 10_000L
         private const val MAX_ROUNDS = 6
+        private const val READ_AT_ONCE = 5 // messages read in one go; Nova offers to read on
+        private const val MAX_MESSAGE_CHARS = 300 // long forwarded forms and offers are cut short
+        private const val BANGLISH_TO_BANGLA =
+            "The user's message is Bangla written in English letters (Banglish), maybe mixed with English words. " +
+                "Rewrite it in Bangla script so a Bangla text-to-speech voice can read it aloud. Keep the meaning and " +
+                "words exactly; leave English words, names and numbers as they are. Reply with only the rewritten message."
         private const val FULL_GREETING_EVERY_MS = 3 * 60 * 60_000L
         private const val SPEECH_TAIL_MS = 250L // wait for her last word to finish in the headset before listening
         private const val EARLY_FINISH_MS = 650L // a pause this long after a complete command ends listening
@@ -135,15 +145,30 @@ class NovaService : Service() {
         /** True while Nova is in a conversation: greeting, listening or answering. */
         val talking: StateFlow<Boolean> = _talking.asStateFlow()
 
-        private val _chat = MutableStateFlow<List<ChatLine>>(emptyList())
+        /** The conversation so far (saved on the phone), oldest first, for the home and chat screens. */
+        val chat: StateFlow<List<ChatLine>> = ChatHistory.lines
 
-        /** The recent conversation, oldest first, for the home screen. */
-        val chat: StateFlow<List<ChatLine>> = _chat.asStateFlow()
+        private val _thinking = MutableStateFlow(false)
 
-        private fun addChat(fromNova: Boolean, text: String, via: String? = null) {
+        /** True while Nova works out her answer to something you typed. */
+        val thinking: StateFlow<Boolean> = _thinking.asStateFlow()
+
+        private fun addChat(fromNova: Boolean, text: String, via: String? = null, typed: Boolean = false, note: Boolean = false, fromInbox: Boolean = false) {
+            ChatHistory.add(ChatLine(fromNova, text.trim(), via = via, typed = typed, note = note, fromInbox = fromInbox))
+        }
+
+        /**
+         * Something you typed in the chat. Nova answers in writing (she doesn't speak) and does what you
+         * asked, also with Nova mode off: then Android runs her just for this message.
+         */
+        fun type(context: Context, text: String) {
             if (text.isBlank()) return
-            val time = SimpleDateFormat("HH:mm", Locale.US).format(Date())
-            _chat.value = (_chat.value + ChatLine(fromNova, text, time, via)).takeLast(40)
+            val service = instance
+            if (service != null) {
+                service.mainHandler.post { service.typed(text) }
+            } else {
+                context.startService(Intent(context, NovaService::class.java).setAction(ACTION_TYPE).putExtra(EXTRA_TEXT, text))
+            }
         }
 
         fun start(context: Context, afterRestart: Boolean = false) {
@@ -251,6 +276,24 @@ class NovaService : Service() {
     private var lastAnnounced: String? = null
     private var lastAnnouncedAt = 0L
     private var wakeOnHeadset = false // listening for "Hey Nova" through the headset, with its mic link open
+    @Volatile private var banglaVoice: android.speech.tts.Voice? = null // for Bangla in messages
+    private val narrowbandNow = mutableSetOf<String>() // headsets whose mic link came up in phone-call quality this connection
+
+    /** The chat Nova just announced ("Message from Marium. Shall I read it?"): a yes reads all of that chat's messages. */
+    private var announcedChat: String? = null
+
+    /** When the current conversation began (epoch ms): everything before it is "earlier" for the AI. */
+    @Volatile private var conversationStartedAt = 0L
+    private var lastTypedAt = 0L
+    private var typingJobs = 0 // typed messages Nova is still answering
+
+    /** Nova is about to say other people's messages: that line is shown in the chat but not given to the AI later. */
+    @Volatile private var readingMessagesAloud = false
+    private fun takeInboxFlag() = readingMessagesAloud.also { readingMessagesAloud = false }
+
+    /** A message, reply or busy message Gemini Live wants to send, read out and waiting for your yes. */
+    private class LiveDraft(val command: Command, val target: InMessage?, val readOutAt: Long)
+    private var liveDraft: LiveDraft? = null
     private var callState = TelephonyManager.CALL_STATE_IDLE
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -272,6 +315,9 @@ class NovaService : Service() {
         brain = providers.takeIf { it.isNotEmpty() }?.let { LlmBrain(ProviderPool(it)) }
         assistant = Assistant(
             contacts = { contacts }, ai = brain, sims = ::phoneSims, simMemory = PhoneSimMemory(this), memory = PhoneMemory(this),
+            busyText = { note -> com.supernova.brain.BusyMessage.text(NovaSettings.busyReplyTemplate(this), yourName(), note) },
+            replyTarget = { MessageInbox.current?.sender },
+            earlierConversation = { ChatHistory.forAi(before = conversationStartedAt.takeIf { it > 0 } ?: System.currentTimeMillis()) },
         )
         EventLog.add("AI", if (providers.isEmpty()) "No AI key saved, so built-in commands only" else "AI: ${providers.joinToString(", then ")}")
     }
@@ -287,6 +333,7 @@ class NovaService : Service() {
                 startRideMode()
                 if (_running.value) greet()
             }
+            ACTION_TYPE -> intent.getStringExtra(EXTRA_TEXT)?.let { typed(it) } ?: stopIfIdle()
             ACTION_STOP -> {
                 if (!intent.getBooleanExtra(EXTRA_KEEP_ON, false)) NovaSettings.setNovaOn(this, false) // you turned her off
                 stopRideMode()
@@ -303,6 +350,61 @@ class NovaService : Service() {
             }
         }
         return START_NOT_STICKY
+    }
+
+    /**
+     * Something you typed in the chat (see [type]): Nova answers in writing, with the same brain and
+     * memory as when you talk to her, and does what you asked (a reminder, a call, music).
+     */
+    private fun typed(text: String) {
+        val words = text.trim()
+        if (words.isEmpty()) return stopIfIdle()
+        val now = System.currentTimeMillis()
+        if (now - lastTypedAt > NEW_CONVERSATION_MS && testJob?.isActive != true) conversationStartedAt = now
+        lastTypedAt = now
+        addChat(fromNova = false, words, typed = true)
+        typingJobs++
+        _thinking.value = true
+        scope.launch {
+            val toCarryOut = mutableListOf<Command>()
+            try {
+                // With Nova mode off, the contacts aren't loaded yet ("call Ammu").
+                if (contacts.isEmpty()) contacts = withContext(Dispatchers.IO) { PhoneContacts.load(this@NovaService) }
+                val before = assistant.memory.facts()
+                val reply = assistant.handle(words)
+                val answer = answerFor(reply, toCarryOut)
+                brain?.takeProblems()?.forEach { EventLog.add("AI", it) }
+                val answeredBy = brain?.takeAnsweredBy()
+                answeredBy?.let { EventLog.add("AI", "Answered by $it (typed)") }
+                addChat(fromNova = true, answer.ifBlank { "Done." }, via = answeredBy?.name, typed = true, fromInbox = takeInboxFlag())
+                noteMemoryChanges(before)
+                askedToReply = false // only a spoken conversation keeps listening for an answer
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                EventLog.add("CHAT", "Couldn't answer: ${e.message}")
+                addChat(fromNova = true, "Sorry, something went wrong. Try again?", typed = true)
+            } finally {
+                typingJobs--
+                if (typingJobs == 0) _thinking.value = false
+            }
+            for (command in toCarryOut) {
+                runCatching { carryOut(command) }.onFailure { EventLog.add("NOVA", "Couldn't do $command: ${it.message}") }
+            }
+            stopIfIdle()
+        }
+    }
+
+    /** Android ran Nova just to answer a typed message: stop again once that's done (Nova mode stays off). */
+    private fun stopIfIdle() {
+        if (!_running.value && typingJobs == 0 && testJob?.isActive != true) stopSelf()
+    }
+
+    /** Shows in the chat what Nova just saved to or removed from her memory, so you can check it. */
+    private fun noteMemoryChanges(before: List<String>) {
+        val after = assistant.memory.facts()
+        (after - before.toSet()).forEach { addChat(fromNova = true, "💜 Remembered: $it", note = true) }
+        (before - after.toSet()).forEach { addChat(fromNova = true, "🗑 Forgot: $it", note = true) }
     }
 
     override fun onDestroy() {
@@ -354,7 +456,16 @@ class NovaService : Service() {
         ttsEngine = engine
         tts = TextToSpeech(this, { status ->
             ttsReady = status == TextToSpeech.SUCCESS
-            if (ttsReady) tts?.let { NovaVoice.apply(this, it) }
+            if (ttsReady) tts?.let {
+                NovaVoice.apply(this, it)
+                banglaVoice = NovaVoice.bangla(it)
+                EventLog.add(
+                    "VOICE",
+                    banglaVoice?.let { v -> "Bangla voice: ${v.name}" + if (v.isNetworkConnectionRequired) " (needs internet)" else "" }
+                        ?: "No Bangla voice on the phone, so Bangla messages can't be read aloud. Add one in Settings → " +
+                            "Google speech services → Install voice data → Bangla.",
+                )
+            }
             ttsStarted.complete(Unit)
             EventLog.add(
                 "VOICE",
@@ -396,6 +507,7 @@ class NovaService : Service() {
             return
         }
         if (testJob?.isActive == true) return // a conversation or test has the mic; it calls this again when done
+        if (helmet.connectedHeadsets().isEmpty()) narrowbandNow.clear() // the next connection gets measured afresh
         // Asleep: with no headset connected, Nova doesn't use the mic at all (saves battery). She stays
         // on, so she wakes up by herself when the helmet or earbuds connect.
         val sleep = NovaSettings.sleepWithoutHeadset(this) && helmet.connectedHeadsets().isEmpty()
@@ -416,9 +528,14 @@ class NovaService : Service() {
             val headsetReady = NovaSettings.headsetWake(this@NovaService) && helmet.hasMicLinkTarget() && !inPhoneCall()
             // Earbuds whose mic is phone-call quality (measured, see Bandwidth): "Hey Nova" can't be
             // recognised through them, so the phone's own mic listens instead.
-            val narrowband = headsetReady && helmet.micLinkDeviceName()?.let { NovaSettings.isNarrowbandMic(this@NovaService, it) } == true
+            // Measured twice in a row (see NovaSettings), or once on this connection: a link can come up in
+            // phone-call quality now and then, so one bad connection doesn't count against the headset for good.
+            val narrowband = headsetReady && helmet.micLinkDeviceName()?.let {
+                it in narrowbandNow || NovaSettings.isNarrowbandMic(this@NovaService, it)
+            } == true
             if (narrowband && wakeListener?.isListening != true) {
-                EventLog.add("WAKE", "${helmet.micLinkDeviceName()}'s mic is phone-call quality, so \"Hey Nova\" uses the phone's mic")
+                val why = if (helmet.micLinkDeviceName() in narrowbandNow) "on this connection" else "every time"
+                EventLog.add("WAKE", "${helmet.micLinkDeviceName()}'s mic is phone-call quality ($why), so \"Hey Nova\" uses the phone's mic")
             }
             val useHeadset = headsetReady && !narrowband && !musicPlaying()
             if (wakeListener?.isListening == true && useHeadset == wakeOnHeadset) return@launch
@@ -439,12 +556,17 @@ class NovaService : Service() {
                     .also { wakeListener = it }
                     .also { it.onSilentMic = { mainHandler.post { if (checkMicAfterRestart && !inPhoneCall()) onMicBlocked() } } }
                     .also {
-                        it.onNarrowband = {
+                        it.onMicQuality = { narrowband ->
                             mainHandler.post {
-                                helmet.micLinkDeviceName()?.let { name -> NovaSettings.setNarrowbandMic(this@NovaService, name) }
-                                if (testJob?.isActive != true) {
-                                    stopWakeListening()
-                                    updateWakeListening() // now with the phone's mic
+                                val name = helmet.micLinkDeviceName() ?: return@post
+                                val strikes = NovaSettings.noteMicQuality(this@NovaService, name, narrowband)
+                                if (narrowband) {
+                                    narrowbandNow += name
+                                    EventLog.add("WAKE", "$name's mic came up in phone-call quality ($strikes in a row)")
+                                    if (testJob?.isActive != true) {
+                                        stopWakeListening()
+                                        updateWakeListening() // now with the phone's mic
+                                    }
                                 }
                             }
                         }
@@ -872,6 +994,7 @@ class NovaService : Service() {
         val pressedAt = SystemClock.elapsedRealtime()
         fun sincePress() = "${SystemClock.elapsedRealtime() - pressedAt} ms after the button"
         val toCarryOut = mutableListOf<Command>()
+        conversationStartedAt = System.currentTimeMillis() // what was said before this is "earlier" for the AI
         withAudioFocus(callAudio = true) {
             val linked = helmet.openMicLink()
             try {
@@ -892,6 +1015,7 @@ class NovaService : Service() {
                             live.converse()
                         } finally {
                             liveSession = null
+                            liveDraft = null // an unconfirmed message is never sent later
                         }
                         return@withAudioFocus
                     }
@@ -931,6 +1055,7 @@ class NovaService : Service() {
                         "Heard: \"$heard\", ${sincePress()}" + if (others.isEmpty()) "" else " (other guesses: ${others.joinToString(" | ")})",
                     )
                     addChat(fromNova = false, heard)
+                    val knewBefore = assistant.memory.facts()
                     val (reply, answer) = withPatience(linked, Nova.filler(heard)) {
                         val reply = assistant.handle(heard)
                         reply to answerFor(reply, toCarryOut)
@@ -939,6 +1064,7 @@ class NovaService : Service() {
                     val answeredBy = brain?.takeAnsweredBy()
                     answeredBy?.let { EventLog.add("AI", "Answered by $it") }
                     say(answer, viaCallAudio = linked, via = answeredBy?.name)
+                    noteMemoryChanges(knewBefore)
                     if (reply.endsConversation) break
                     needAnswer = reply.expectsAnswer || askedToReply
                     askedQuestion = needAnswer
@@ -998,14 +1124,24 @@ class NovaService : Service() {
             when they clearly spoke a whole Bangla sentence. If you're unsure what they said, say
             "Sorry, say that again?" in English.
 
-        """.trimIndent() + "\n" + Nova.systemPrompt(java.time.LocalDateTime.now(), assistant.memory.facts()) + """
+        """.trimIndent() + "\n" + Nova.systemPrompt(
+            java.time.LocalDateTime.now(),
+            assistant.memory.facts(),
+            ChatHistory.forAi(before = conversationStartedAt), // so she remembers earlier conversations
+        ) + """
 
             You are talking live, by voice, in real time: keep it short, warm and natural, and react like a person.
-            When a phone action returns text (a weather report, messages, a question), say it in your own words.
+            When a phone action returns text (a weather report, a question), say it in your own words.
+            MESSAGES are different: read each message word for word as written, with who sent it. Never summarise,
+            translate or guess what a message means. Many messages are in Bangla, or in Banglish (Bangla written in
+            English letters, like "ami ashchi" or "Jacchi. Accha"): read those aloud in Bangla, as a Bangladeshi
+            would say them, then carry on in English.
             To stop Google Maps directions, call stop_navigation. To call family ("call my mother"), pass the word
             they used (mother); the phone finds the contact.
             Weather: just call get_weather; it already knows where the user is, so never ask for their location.
-            Before sending a text, a reply or the user's location, read it back and wait for a clear yes.
+            Sending a text, a reply, the busy message or the user's location takes two steps: call the action, read
+            out word for word the exact message and recipient it gives you, ask "Shall I send it?", and call it again
+            only after a clear yes. Never say it was sent until the action says so.
             Don't end the conversation yourself or say goodbye unless the user does; after answering, simply stop
             and wait. The user ends it by saying bye or thanks, or by staying quiet.
         """.trimIndent()
@@ -1014,19 +1150,23 @@ class NovaService : Service() {
             voice = NovaSettings.liveVoiceName(this),
             instructions = instructions,
             viaCallAudio = linked,
-            onTool = { name, args -> liveAction(name, args, toCarryOut) },
+            onTool = { name, args ->
+                val knewBefore = assistant.memory.facts()
+                liveAction(name, args, toCarryOut).also { noteMemoryChanges(knewBefore) }
+            },
             onYouSaid = { addChat(fromNova = false, it) },
-            onNovaSaid = { addChat(fromNova = true, it, via = "Gemini Live") },
+            onNovaSaid = { addChat(fromNova = true, it, via = "Gemini Live", fromInbox = takeInboxFlag()) },
             isGoodbye = { assistant.isGoodbye(it) },
         )
     }
 
     private suspend fun liveAction(name: String, args: kotlinx.serialization.json.JsonObject, toCarryOut: MutableList<Command>): String {
         val command = com.supernova.brain.ai.Tools.toCommand(name, args) ?: return "Sorry, I can't do that from here yet."
-        // Texts, replies, location and SOS: Gemini already got the user's yes, so don't ask again.
-        val confirmedAlready = command is Command.SendText || command is Command.Reply ||
-            command is Command.ShareLocation || command == Command.Sos
-        val reply = if (confirmedAlready) assistant.runConfirmed(command) else assistant.runCommand(command)
+        if (command is Command.SendText || command is Command.Reply || command is Command.ShareLocation || command is Command.SendBusyReply) {
+            return liveSend(name, command, toCarryOut)
+        }
+        // SOS: Gemini asks once ("Shall I alert your emergency contacts?"); in an emergency there's no time for more.
+        val reply = if (command == Command.Sos) assistant.runConfirmed(command) else assistant.runCommand(command)
         if (reply.expectsAnswer) return reply.speech // a question to ask the user, like "Which SIM?"
         val answer = answerFor(reply, toCarryOut)
         // Only a call, starting music, directions or an emergency call need the phone's audio, so only those end
@@ -1035,6 +1175,71 @@ class NovaService : Service() {
             command == Command.Sos || (command is Command.Media && command.action != MediaAction.PAUSE && command.action != MediaAction.WHAT_IS_PLAYING)
         if (needsAudio && reply.actions.isNotEmpty()) liveSession?.endAfterThisTurn = true
         return answer.ifBlank { "Done." }
+    }
+
+    /**
+     * A text, reply, busy message or location that Gemini Live wants to send. Gemini can't be trusted to
+     * ask first (on 26 Nov it was told not to for the busy message), so the phone enforces it: the first
+     * call sends nothing and hands back the exact words to read out; a second call sends exactly those
+     * words, and only if what you said since then is a clear yes.
+     */
+    private suspend fun liveSend(tool: String, command: Command, toCarryOut: MutableList<Command>): String {
+        val draft = liveDraft
+        val session = liveSession
+        if (draft != null && session != null && draft.command::class == command::class && heardYesSince(session, draft.readOutAt)) {
+            liveDraft = null
+            EventLog.add("LIVE", "You said yes, so Nova sends what she read out")
+            return when (val c = draft.command) {
+                is Command.Reply -> sendReply(c.text, draft.target)
+                is Command.SendBusyReply -> sendBusyReply(c.note, draft.target)
+                else -> {
+                    val reply = assistant.runConfirmed(c)
+                    if (reply.expectsAnswer) reply.speech else answerFor(reply, toCarryOut).ifBlank { "Done." }
+                }
+            }
+        }
+        val target = MessageInbox.current
+        val readOut = when (command) {
+            is Command.Reply -> {
+                target ?: return "I don't know which message to reply to. Ask me to read your messages first."
+                if (target.reply == null) return "I can't reply to ${target.appName} messages from here."
+                "Reply to ${target.sender} on ${target.appName}: \"${command.text}\""
+            }
+            is Command.SendBusyReply -> {
+                target ?: return "Who should I send it to? Ask me to read your messages first."
+                if (target.reply == null) return "I can't reply to ${target.appName} messages from here."
+                if (target.group != null) return "That message was in the ${target.group} group, so I won't send your busy message there."
+                val text = com.supernova.brain.BusyMessage.text(NovaSettings.busyReplyTemplate(this), yourName(), command.note)
+                "Busy message to ${target.sender} on ${target.appName}: \"$text\""
+            }
+            else -> {
+                // Texts and location: Nova's usual steps find the contact ("Did you mean …?") and word the question.
+                val reply = assistant.runCommand(command)
+                if (!assistant.waitingForYes()) return reply.speech
+                reply.speech.removeSuffix(" Say yes to send.")
+            }
+        }
+        liveDraft = LiveDraft(command, target, SystemClock.elapsedRealtime())
+        EventLog.add("LIVE", "Not sent yet, waiting for your yes: $readOut")
+        return "NOT SENT YET. Read this to the user word for word: $readOut. Then ask \"Shall I send it?\" " +
+            "Only after a clear yes, call $tool again. If they want changes, call $tool with the new words."
+    }
+
+    /**
+     * True if what you said since Nova read the message out is a clear yes. Google writes down your words
+     * a moment after it decides you've finished, so this waits briefly for them.
+     */
+    private suspend fun heardYesSince(session: LiveSession, since: Long): Boolean {
+        val until = SystemClock.elapsedRealtime() + 1_500
+        while (true) {
+            val heard = session.heardSince(since)
+            if (HeardYes.matches(heard)) return true
+            if (SystemClock.elapsedRealtime() >= until) {
+                EventLog.add("LIVE", "Not sending: no clear yes heard (\"${heard.trim()}\")")
+                return false
+            }
+            delay(100)
+        }
     }
 
     /**
@@ -1144,53 +1349,105 @@ class NovaService : Service() {
         else -> whatIsPlaying()
     }
 
-    /** Reads new messages aloud (up to 4), then offers to reply to the last one. */
-    private fun readMessages(): String {
-        val messages = MessageInbox.takeUnread()
-        if (messages.isEmpty()) {
+    /**
+     * Reads new messages aloud, oldest first, a few at a time: after "Shall I read it?" all of that chat's
+     * messages, otherwise personal chats before groups. What isn't read stays unread, and Nova offers to
+     * read on; after the last one she offers to reply.
+     */
+    private suspend fun readMessages(): String {
+        val live = liveSession != null
+        val chat = announcedChat.also { announcedChat = null }
+        val waiting = MessageInbox.unread()
+        if (waiting.isEmpty()) {
             if (!MediaWatch.hasAccess(this)) return "I can't see your messages yet. Turn on notification access for Nova in Settings."
             val last = MessageInbox.current ?: return "You have no new messages."
-            return "No new messages. The last one was from ${last.from}: ${last.text}"
+            readingMessagesAloud = true
+            return "No new messages. The last one was from ${last.from}: ${forReading(last.text, live)}"
         }
-        // Personal chats first: a busy group shouldn't push them out.
-        val personal = messages.filter { it.group == null }
-        val shown = personal.ifEmpty { messages }.takeLast(4)
+        val shown = when {
+            chat != null && waiting.any { it.from == chat } -> MessageInbox.take(READ_AT_ONCE) { it.from == chat }
+            waiting.any { it.group == null } -> MessageInbox.take(READ_AT_ONCE) { it.group == null }
+            else -> MessageInbox.take(READ_AT_ONCE) { true }
+        }
+        // Banglish is turned into Bangla script (in parallel) so the Bangla voice can read it.
+        val texts = coroutineScope { shown.map { m -> async { forReading(m.text, live) } }.awaitAll() }
         val parts = mutableListOf<String>()
+        if (waiting.size > shown.size) parts += "You have ${waiting.size} new messages."
         var previousSender: String? = null
-        for (m in shown) {
-            parts += if (m.from == previousSender) m.text.ensureSentence() else "${m.from} says: ${m.text.ensureSentence()}"
+        shown.forEachIndexed { i, m ->
+            parts += if (m.from == previousSender) texts[i] else "${m.from} says: ${texts[i]}"
             previousSender = m.from
         }
-        if (messages.size > shown.size) parts.add(0, "You have ${messages.size} new messages. Here are the latest.")
-        val groupCount = messages.size - personal.size
-        if (personal.isNotEmpty() && groupCount > 0) {
-            val groups = messages.mapNotNull { it.group }.distinct()
-            parts += "Plus $groupCount in ${if (groups.size == 1) groups.single() else "${groups.size} groups"}."
-        }
+        EventLog.add("MESSAGE", "Read ${shown.size} of ${waiting.size} new messages")
+        readingMessagesAloud = true
         val last = shown.last()
         MessageInbox.current = last
-        if (last.reply != null) {
-            assistant.offerToReply()
-            askedToReply = true
-            parts += if (last.group == null) "Want to reply, or shall I send your busy message?" else "Want to reply?"
+        val left = MessageInbox.unread()
+        val personalLeft = left.count { it.group == null }
+        when {
+            personalLeft > 0 && live ->
+                parts += "$personalLeft more new ${if (personalLeft == 1) "message is" else "messages are"} waiting. " +
+                    "(To read them, call read_messages again.)"
+            personalLeft > 0 -> {
+                parts += "$personalLeft more new ${if (personalLeft == 1) "message" else "messages"}. Shall I read on?"
+                assistant.offerToRead()
+                askedToReply = true // keep listening for the answer
+            }
+            else -> {
+                if (left.isNotEmpty()) {
+                    val groups = left.mapNotNull { it.group }.distinct()
+                    parts += "Plus ${left.size} in ${if (groups.size == 1) groups.single() else "${groups.size} groups"}."
+                }
+                if (last.reply != null) {
+                    assistant.offerToReply()
+                    askedToReply = true
+                    parts += if (last.group == null) "Want to reply, or shall I send your busy message?" else "Want to reply?"
+                }
+            }
         }
         return parts.joinToString(" ")
     }
 
-    private fun String.ensureSentence() = trim().let { if (it.lastOrNull() in listOf('.', '!', '?')) it else "$it." }
+    /**
+     * A message as Nova reads it: long ones are cut short, and Banglish ("ami ashchi") becomes Bangla
+     * script ("আমি আসছি") for the Bangla voice. In Gemini Live, Gemini reads Banglish itself.
+     */
+    private suspend fun forReading(text: String, live: Boolean): String {
+        var t = text.trim().replace(Regex("\\s+"), " ")
+        if (t.length > MAX_MESSAGE_CHARS) t = t.take(MAX_MESSAGE_CHARS).substringBeforeLast(' ') + "… and more"
+        if (!live && banglaVoice != null && BanglaText.looksBanglish(t)) {
+            val ai = brain
+            val converted = ai?.let {
+                withTimeoutOrNull(4_000) {
+                    runCatching {
+                        it.ask(listOf(ChatMessage("user", t)), BANGLISH_TO_BANGLA, allowTools = false).speech
+                    }.getOrNull()
+                }
+            }?.trim()?.takeIf { BanglaText.hasBanglaScript(it) }
+            if (converted != null) {
+                EventLog.add("MESSAGE", "Banglish \"$t\" read as \"$converted\"")
+                t = converted
+            } else {
+                EventLog.add("MESSAGE", "Couldn't turn Banglish into Bangla script, so it's read as written")
+            }
+        }
+        return t.ensureSentence()
+    }
+
+    private fun String.ensureSentence() = trim().let { if (it.lastOrNull() in listOf('.', '!', '?', '।')) it else "$it." }
 
     /**
      * "Tell them I'm riding": the polite busy message ("Hello! I'm SuperNova, Talha's AI assistant…")
      * to whoever sent the message Nova just read, through its notification's reply button.
      */
-    private fun sendBusyReply(note: String?): String {
-        val target = MessageInbox.current ?: return "Who should I send it to? Ask me to read your messages first."
+    private fun sendBusyReply(note: String?, to: InMessage? = null): String {
+        val target = to ?: MessageInbox.current ?: return "Who should I send it to? Ask me to read your messages first."
         if (target.reply == null) return "I can't reply to ${target.appName} messages from here."
         // A whole group doesn't need to know you're riding; only personal chats get it.
         if (target.group != null) return "That message was in the ${target.group} group, so I didn't send your busy message there."
         val text = com.supernova.brain.BusyMessage.text(NovaSettings.busyReplyTemplate(this), yourName(), note)
         return if (MessageInbox.reply(this, target, text)) {
-            EventLog.add("MESSAGE", "Sent the busy message to ${target.from}")
+            EventLog.add("MESSAGE", "Sent the busy message to ${target.from}: \"$text\"")
             "Done. I told ${target.sender} you're riding and will text back soon."
         } else {
             "Sorry, that didn't send. The message may have been dismissed."
@@ -1198,11 +1455,11 @@ class NovaService : Service() {
     }
 
     /** Replies to the message Nova last read, through its notification's reply button. */
-    private fun sendReply(text: String): String {
-        val target = MessageInbox.current ?: return "I don't know which message to reply to. Ask me to read your messages first."
+    private fun sendReply(text: String, to: InMessage? = null): String {
+        val target = to ?: MessageInbox.current ?: return "I don't know which message to reply to. Ask me to read your messages first."
         if (target.reply == null) return "I can't reply to ${target.appName} messages from here."
         return if (MessageInbox.reply(this, target, text)) {
-            EventLog.add("MESSAGE", "Replied to ${target.from}")
+            EventLog.add("MESSAGE", "Replied to ${target.from}: \"$text\"")
             "Sent to ${target.sender}."
         } else {
             "Sorry, that didn't send. The message may have been dismissed."
@@ -1358,6 +1615,7 @@ class NovaService : Service() {
         lastAnnounced = message.from
         lastAnnouncedAt = now
         MessageInbox.current = message
+        announcedChat = message.from
         assistant.offerToRead()
         greet(intro = "Message from ${message.from}. Shall I read it?")
     }
@@ -1556,32 +1814,48 @@ class NovaService : Service() {
         }
         engine.setAudioAttributes(speechAttributes(viaCallAudio))
         EventLog.add("VOICE", "Saying: $text")
-        addChat(fromNova = true, text, via)
+        addChat(fromNova = true, text, via, fromInbox = takeInboxFlag())
         // Words you taught her to say differently ("Rafi is pronounced Raafee"); the chat shows the normal spelling.
         val spoken = Facts.forSpeech(assistant.memory, text)
         val finished = withTimeoutOrNull(20_000) { speak(engine, spoken) } ?: false
         if (!finished) EventLog.add("VOICE", "The voice didn't finish speaking")
     }
 
+    /**
+     * Speaks [text]; Bangla parts (a Bangla message, or Banglish turned into Bangla script) with the
+     * Bangla voice and the rest with Nova's own. Each part is queued with its voice, and this returns
+     * when the last one is done.
+     */
     private suspend fun speak(engine: TextToSpeech, text: String): Boolean = suspendCancellableCoroutine { cont ->
-        val id = "lab-${System.nanoTime()}"
+        val bangla = banglaVoice
+        val english = engine.voice
+        val parts = if (bangla != null && english != null) BanglaText.split(text) else listOf(BanglaText.Part(text, false))
+        val switching = parts.any { it.bangla }
+        val stamp = System.nanoTime()
+        val ids = parts.indices.map { "lab-$stamp-$it" }
+        val lastId = ids.last()
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {}
 
             override fun onDone(utteranceId: String?) {
-                if (utteranceId == id && cont.isActive) cont.resume(true)
+                if (utteranceId == lastId && cont.isActive) cont.resume(true)
             }
 
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) {
-                if (utteranceId == id && cont.isActive) cont.resume(false)
+                if (utteranceId in ids && cont.isActive) cont.resume(false)
             }
 
             override fun onError(utteranceId: String?, errorCode: Int) {
-                if (utteranceId == id && cont.isActive) cont.resume(false)
+                if (utteranceId in ids && cont.isActive) cont.resume(false)
             }
         })
-        engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
+        parts.forEachIndexed { i, part ->
+            // The voice is taken when each part is queued, so switching between parts is safe.
+            if (switching) engine.voice = if (part.bangla) bangla else english
+            engine.speak(part.text, if (i == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD, null, ids[i])
+        }
+        if (switching) engine.voice = english
     }
 
     @SuppressLint("MissingPermission") // checked just below

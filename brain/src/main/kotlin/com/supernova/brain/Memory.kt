@@ -46,6 +46,24 @@ object Facts {
         return gone.size
     }
 
+    /**
+     * Forgets the one saved fact [fact] refers to: the same words (ignoring case and the full stop), or
+     * else the fact that shares most of its words. Returns the fact forgotten, or null if none fits.
+     */
+    fun forgetOne(memory: Memory, fact: String): String? {
+        val facts = memory.facts()
+        fun words(s: String) = s.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.length > 1 }.toSet()
+        val wanted = words(fact)
+        if (wanted.isEmpty()) return null
+        val gone = facts.firstOrNull { it.trimEnd('.').equals(fact.trim().trimEnd('.'), ignoreCase = true) }
+            ?: facts.map { it to (words(it) intersect wanted).size }
+                .filter { (it, shared) -> shared * 10 >= wanted.size * 7 && shared * 10 >= words(it).size * 5 }
+                .maxByOrNull { it.second }?.first
+            ?: return null
+        memory.save(facts - gone)
+        return gone
+    }
+
     /** Your name, if you told Nova: "My name is Rafi" → "Rafi". */
     fun name(memory: Memory): String? = memory.facts().asReversed().firstNotNullOfOrNull { fact ->
         Regex("(?i)^my name is ([\\p{L}' -]{2,30}?)\\.?$").find(fact)?.groupValues?.get(1)?.trim()

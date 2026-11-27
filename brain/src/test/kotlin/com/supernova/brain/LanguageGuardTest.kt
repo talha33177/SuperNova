@@ -16,6 +16,9 @@ class LanguageGuardTest {
             "হ্যাঁ, আমি বাংলা বলতে পারি! বলুন আপনাকে কীভাবে সাহায্য করতে পারি?",
             "Starting directions to Gulshan 1 in Google Maps.",
             "Que sera, sera is a famous song.", // one foreign word inside English is fine
+            // 26 Nov 2026: Bangla's full stop "।" is in the Devanagari block; this answer was wrongly stopped.
+            "একদম। আর কিছু",
+            "প্রমোশনাল এসমএস না চাইলে *৭# ডায়াল করে চালু করুন ডু নট ডিসটার্ব সেবা।",
         ).forEach { assertTrue(LanguageGuard.allowed(it), it) }
     }
 

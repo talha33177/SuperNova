@@ -31,6 +31,7 @@ import com.supernova.assistant.core.NovaService
 import com.supernova.assistant.core.NovaSettings
 import com.supernova.assistant.core.PhoneSimMemory
 import com.supernova.assistant.core.RedialCatcher
+import com.supernova.assistant.ui.ChatScreen
 import com.supernova.assistant.ui.DiagnosticsScreen
 import com.supernova.assistant.ui.HomeScreen
 import com.supernova.assistant.ui.NovaActions
@@ -51,7 +52,7 @@ import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
-    private enum class Screen { HOME, SETTINGS, DIAGNOSTICS }
+    private enum class Screen { HOME, SETTINGS, DIAGNOSTICS, CHAT }
 
     /** Bumped on every resume and setting change, so the screens re-read the setup status. */
     private val refreshCount = mutableIntStateOf(0)
@@ -172,6 +173,11 @@ class MainActivity : ComponentActivity() {
                 EventLog.add("MEMORY", "Forgot everything")
                 refresh()
             },
+            sendChat = { text -> NovaService.type(this, text) },
+            clearChat = {
+                com.supernova.assistant.core.ChatHistory.clear()
+                EventLog.add("CHAT", "Conversation history cleared")
+            },
             setLiveVoice = { on ->
                 NovaSettings.setLiveVoice(this, on)
                 refresh()
@@ -221,11 +227,19 @@ class MainActivity : ComponentActivity() {
             val status = remember(tick) { setupStatus() }
             var screen by rememberSaveable { mutableStateOf(Screen.HOME) }
             BackHandler(enabled = screen != Screen.HOME) {
+                if (screen == Screen.CHAT) refresh()
                 screen = if (screen == Screen.DIAGNOSTICS) Screen.SETTINGS else Screen.HOME
             }
             NovaTheme {
                 when (screen) {
-                    Screen.HOME -> HomeScreen(status, actions, onOpenSettings = { screen = Screen.SETTINGS })
+                    Screen.HOME -> HomeScreen(
+                        status,
+                        actions,
+                        onOpenSettings = { screen = Screen.SETTINGS },
+                        onOpenChat = { screen = Screen.CHAT },
+                    )
+                    // Back from the chat refreshes the screens, so new memories show in Settings.
+                    Screen.CHAT -> ChatScreen(actions, onBack = { screen = Screen.HOME; refresh() })
                     Screen.SETTINGS -> SettingsScreen(
                         status,
                         actions,

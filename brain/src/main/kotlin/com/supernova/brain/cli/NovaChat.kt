@@ -105,6 +105,7 @@ private fun describe(command: Command): String = when (command) {
     Command.Cancel -> "nothing"
     is Command.Remember -> "remember: ${command.fact}"
     is Command.Forget -> "forget " + (command.about ?: "the last thing you told her")
+    is Command.ForgetFact -> "forget: ${command.fact}"
     Command.WhatDoYouKnow -> "say what she knows about you"
     Command.WhatIsMyName -> "say your name"
     is Command.Pronounce -> "say ${command.word ?: "your name"} as ${command.said}"

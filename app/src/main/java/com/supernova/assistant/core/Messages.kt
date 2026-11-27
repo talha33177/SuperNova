@@ -52,8 +52,20 @@ object MessageInbox {
     @Volatile
     var onNew: ((InMessage) -> Unit)? = null
 
+    /** All unread messages, oldest first, without marking them read. */
     @Synchronized
-    fun takeUnread(): List<InMessage> = unread.toList().also { unread.clear() }
+    fun unread(): List<InMessage> = unread.toList()
+
+    /**
+     * Takes up to [max] unread messages that match [pick], oldest first, and marks only those read.
+     * The rest stay unread for next time (before, "here are the latest 4" quietly dropped the others).
+     */
+    @Synchronized
+    fun take(max: Int, pick: (InMessage) -> Boolean): List<InMessage> {
+        val chosen = unread.filter(pick).take(max)
+        chosen.forEach { unread.remove(it) }
+        return chosen
+    }
 
     @Synchronized
     fun hasUnread(): Boolean = unread.isNotEmpty()
@@ -96,7 +108,7 @@ object MessageInbox {
             while (recent.size > 200) recent.remove(recent.first())
             if (found.isNotEmpty()) lastSeen[key] = maxOf(since, found.maxOf { it.time })
             unread.addAll(fresh)
-            while (unread.size > 30) unread.removeFirst()
+            while (unread.size > 60) unread.removeFirst()
             return fresh
         }
     }

@@ -23,6 +23,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -186,6 +187,13 @@ fun SettingsScreen(status: SetupStatus, actions: NovaActions, onBack: () -> Unit
                         }
                         WideButton("Forget everything", onClick = actions.forgetAllFacts)
                     }
+                    val chatLines by com.supernova.assistant.core.NovaService.chat.collectAsState()
+                    Hint(
+                        "She also remembers your recent conversations, spoken and typed (${chatLines.size} lines, kept only on " +
+                            "this phone). Your AI service sees the last part of them when she answers, so she can pick up " +
+                            "where you left off. Messages she read out to you aren't included.",
+                    )
+                    if (chatLines.isNotEmpty()) WideButton("Clear conversation history", onClick = actions.clearChat)
                 }
             }
             item {

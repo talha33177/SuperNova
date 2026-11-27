@@ -41,11 +41,11 @@ object Tools {
         tool("read_messages", "Read the user's new messages aloud.")
         tool(
             "send_busy_reply",
-            "Send the user's polite \"I'm riding, will text back later\" message to whoever sent the message just read. No need to confirm.",
+            "Send the user's polite \"I'm riding, will text back later\" message to whoever sent the message just read. The phone reads it out and asks the user to confirm.",
         ) {
             string("note", "Anything extra the user wants to add, in their words, e.g. I'll call after 6")
         }
-        tool("reply_to_message", "Reply to the most recent message the user received.") {
+        tool("reply_to_message", "Reply to the most recent message the user received. The phone reads it back and asks to confirm.") {
             string("text", "The reply", required = true)
         }
         tool("send_text", "Send a text message to a contact.") {
@@ -76,6 +76,9 @@ object Tools {
         }
         tool("remember_fact", "Save a lasting fact about the user, to remember in future conversations.") {
             string("fact", "One short sentence in the user's words, for example: My office is in Gulshan", required = true)
+        }
+        tool("forget_fact", "Forget one saved fact about the user that's wrong, out of date, or that they asked you to forget.") {
+            string("fact", "The saved fact, copied exactly from the list of what you know", required = true)
         }
         tool("cancel_reminders", "Cancel all the user's reminders and timers.")
         tool("read_notes", "Read the user's saved notes aloud.")
@@ -117,6 +120,7 @@ object Tools {
         "stop_navigation" -> Command.StopNavigation
         "check_traffic" -> args.text("place")?.let { Command.Traffic(it) }
         "remember_fact" -> args.text("fact")?.let { Command.Remember(it) }
+        "forget_fact" -> args.text("fact")?.let { Command.ForgetFact(it) }
         "cancel_reminders" -> Command.CancelReminders
         "share_location" -> args.text("contact")?.let { Command.ShareLocation(it) }
         "get_weather" -> Command.Weather(args.text("place"))

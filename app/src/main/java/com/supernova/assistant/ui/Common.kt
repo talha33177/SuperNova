@@ -60,6 +60,10 @@ class NovaActions(
     val chooseLiveVoice: (String) -> Unit,
     val forgetFact: (String) -> Unit,
     val forgetAllFacts: () -> Unit,
+    /** Sends what you typed in the chat to Nova. */
+    val sendChat: (String) -> Unit,
+    /** Deletes the saved conversation (what Nova remembers of earlier conversations). */
+    val clearChat: () -> Unit,
     val allowOpenMaps: () -> Unit,
     val removeEmergencyContact: (String) -> Unit,
     /** Opens Google's screen for downloading more voices. */

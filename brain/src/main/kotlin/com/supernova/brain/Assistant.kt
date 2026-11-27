@@ -57,6 +57,12 @@ class Assistant(
     private val simMemory: SimMemory = InMemorySimMemory(),
     /** What Nova knows about you. */
     val memory: Memory = InMemoryMemory(),
+    /** Your busy message with a note added, exactly as it will be sent (the phone knows your words from Settings). */
+    private val busyText: (note: String?) -> String = { BusyMessage.text(null, null, it) },
+    /** Who the message Nova last read is from ("Marium Shifa"), so she can say who a reply goes to. */
+    private val replyTarget: () -> String? = { null },
+    /** The end of your earlier conversations with Nova, for the AI ("[Wed 26 Nov 18:27] User: …"). */
+    private val earlierConversation: () -> List<String> = { emptyList() },
 ) {
     private sealed interface Pending {
         data class ChooseContact(val command: Command, val options: List<Contact>) : Pending
@@ -184,16 +190,21 @@ class Assistant(
         LooseParser.parseConfident(text)?.let { return perform(it, now) }
         val brain = ai ?: return LooseParser.parse(text)?.let { perform(it, now) } ?: NovaReply(CANT_HELP)
         return try {
-            val answer = brain.ask(history.toList() + ChatMessage("user", text), Nova.systemPrompt(now, memory.facts()))
+            val earlier = earlierConversation()
+            val answer = brain.ask(history.toList() + ChatMessage("user", text), Nova.systemPrompt(now, memory.facts(), earlier))
             // Facts the AI noticed in the conversation are saved quietly; her spoken answer stays as it is.
+            // Out-of-date facts go first, so a correction ("my office ends at 6:30 now") keeps its new fact.
+            val outdated = answer.commands.filterIsInstance<Command.ForgetFact>()
+            outdated.forEach { Facts.forgetOne(memory, it.fact) }
             val noticed = answer.commands.filterIsInstance<Command.Remember>()
             noticed.forEach { Facts.remember(memory, it.fact) }
-            val actions = answer.commands - noticed.toSet()
-            if (actions.isEmpty() && noticed.isNotEmpty()) {
-                // The AI only saved a fact and said nothing: ask again for an answer, without tools this time.
+            val actions = answer.commands - noticed.toSet() - outdated.toSet()
+            if (actions.isEmpty() && (noticed.isNotEmpty() || outdated.isNotEmpty())) {
+                // The AI only changed what Nova knows and said nothing: ask again for an answer, without tools this time.
                 val spoken = answer.speech?.takeIf { it.isNotBlank() }
-                    ?: runCatching { brain.ask(history.toList() + ChatMessage("user", text), Nova.systemPrompt(now, memory.facts()), allowTools = false).speech }
-                        .getOrNull()?.takeIf { it.isNotBlank() }
+                    ?: runCatching {
+                        brain.ask(history.toList() + ChatMessage("user", text), Nova.systemPrompt(now, memory.facts(), earlier), allowTools = false).speech
+                    }.getOrNull()?.takeIf { it.isNotBlank() }
                 NovaReply(spoken ?: "Got it.")
             } else if (actions.isNotEmpty()) {
                 performAll(actions, now)
@@ -274,6 +285,9 @@ class Assistant(
         return reply
     }
 
+    /** True when Nova just asked you to confirm something ("Text Karim: …? Say yes to send.") and waits for the answer. */
+    fun waitingForYes(): Boolean = pending is Pending.Confirm
+
     /** True when [text] is you saying goodbye or that you're done ("thanks, bye", "that's all"). */
     fun isGoodbye(text: String): Boolean {
         val t = text.trim().trimEnd('.', '!', '?', ',').trim()
@@ -313,7 +327,7 @@ class Assistant(
         Command.TellTime -> NovaReply("It's ${TimeWords.clock(now.hour, now.minute)}.")
         Command.TellDate -> NovaReply("Today is ${now.format(DateTimeFormatter.ofPattern("EEEE, d MMMM", Locale.ENGLISH))}.")
         Command.TellBattery, Command.ReadMessages -> NovaReply("", listOf(command))
-        is Command.Reply -> ask(command, "Reply \"${command.text}\"? Say yes to send.")
+        is Command.Reply -> ask(command, replyQuestion(command.text))
         is Command.SendText -> withContact(command, command.contact) { c ->
             ask(command.copy(contact = c.name, number = c.number), "Text ${c.name}: \"${command.text}\"? Say yes to send.")
         }
@@ -331,6 +345,9 @@ class Assistant(
             val name = Regex("(?i)^my name is (.+?)\\.?$").find(fact)?.groupValues?.get(1)
             NovaReply(if (name != null) "Nice to meet you, $name! I'll remember that." else "Got it, I'll remember that.")
         }
+        is Command.ForgetFact -> NovaReply(
+            Facts.forgetOne(memory, command.fact)?.let { "OK, I've forgotten that." } ?: "I don't remember that one.",
+        )
         is Command.Forget -> NovaReply(
             when (Facts.forget(memory, command.about)) {
                 0 -> if (command.about == null) "There's nothing to forget." else "I don't remember anything about that."
@@ -376,7 +393,11 @@ class Assistant(
         is Command.Traffic -> NovaReply("", listOf(Command.Traffic(Facts.place(memory, command.place))))
         is Command.SaveNote -> NovaReply("Noted.", listOf(command))
         Command.ReadNotes, Command.DeleteNotes, is Command.CancelReminder -> NovaReply("", listOf(command)) // the phone has them
-        is Command.SendBusyReply -> NovaReply("", listOf(command)) // the phone sends it and says to whom
+        // Read out exactly what will be sent, and to whom, and send it only after a clear yes.
+        is Command.SendBusyReply -> ask(
+            command,
+            "I'll send ${replyTarget()?.let { "$it " } ?: ""}your busy message: \"${busyText(command.note)}\" Shall I send it?",
+        )
         is Command.AddEmergencyContact -> withContact(command, command.contact) { c ->
             NovaReply("", listOf(command.copy(contact = c.name, number = c.number)))
         }
@@ -432,6 +453,10 @@ class Assistant(
         return ask(Command.Call(match.contact.name), "Do you want to call ${match.contact.name}?")
     }
 
+    /** "I'll reply to Marium Shifa: "I'm stuck in a jam". Shall I send it?" */
+    private fun replyQuestion(text: String): String =
+        "I'll reply${replyTarget()?.let { " to $it" } ?: ""}: \"$text\". Shall I send it?"
+
     private fun ask(command: Command, question: String): NovaReply {
         pending = Pending.Confirm(command)
         return NovaReply(question, expectsAnswer = true)
@@ -460,13 +485,16 @@ class Assistant(
             }
         is Pending.Confirm -> when {
             // A confirmed call still goes through the normal steps (finding the number, choosing a SIM).
-            Answers.isYes(text) && waiting.command is Command.Call -> perform(waiting.command, now)
-            Answers.isYes(text) -> NovaReply(
+            confirms(text) && waiting.command is Command.Call -> perform(waiting.command, now)
+            confirms(text) -> NovaReply(
                 doneSpeech(waiting.command),
                 listOf(waiting.command),
                 // Google Maps takes over the audio; an emergency call goes out straight away.
                 endsConversation = waiting.command is Command.Navigate || waiting.command == Command.Sos,
             )
+            // "Shall I read it?" … "yes read it", or "yes send the message" (on 26 Nov that sent the busy message unread).
+            waiting.command == Command.ReadMessages && startsWithYes(text) ->
+                NovaReply(doneSpeech(waiting.command), listOf(waiting.command))
             Answers.isNo(text) && waiting.command == Command.ReadMessages -> NovaReply("OK, later then.", endsConversation = true)
             Answers.isNo(text) && waiting.command == Command.Sos -> NovaReply("OK, I won't. Glad you're OK. Ride safe.", endsConversation = true)
             Answers.isNo(text) -> NovaReply("OK, cancelled.")
@@ -485,9 +513,15 @@ class Assistant(
             if (Answers.isNo(text) || LocalParser.parse(text) == Command.Cancel) {
                 NovaReply("OK, cancelled.")
             } else {
-                ask(Command.Reply(text.trim()), "Reply \"${text.trim()}\"? Say yes to send.")
+                ask(Command.Reply(text.trim()), replyQuestion(text.trim()))
             }
     }
+
+    /** "yes", and also "yes send it", "ok go ahead", "haan pathao", but never "yes but change it". */
+    private fun confirms(text: String) = Answers.isYes(text) || HeardYes.matches(text)
+
+    private fun startsWithYes(text: String) =
+        Regex("^(?:yes|yeah|yep|yup|sure|ok|okay|go ahead|please)\\b", RegexOption.IGNORE_CASE).containsMatchIn(text.trim())
 
     /** "One", "SIM 2", "the second one" or the SIM's name ("Robi"). */
     private fun pickSim(answer: String, phoneSims: Sims): Int? {
@@ -538,7 +572,7 @@ class Assistant(
         }
 
         fun doneSpeech(command: Command) = when (command) {
-            is Command.Reply, Command.ReadMessages -> "" // the phone says how it went, or reads the message
+            is Command.Reply, Command.ReadMessages, is Command.SendBusyReply -> "" // the phone says how it went, or reads the message
             is Command.SendText -> "" // the phone says whether it went
             is Command.ShareLocation, is Command.Navigate, Command.Sos -> "" // the phone says whether it went
             else -> "Done."

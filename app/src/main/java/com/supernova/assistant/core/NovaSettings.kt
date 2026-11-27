@@ -46,7 +46,8 @@ object NovaSettings {
     private const val NOVA_ON = "nova_on"
     private const val BUSY_REPLY = "busy_reply"
     private const val LIVE_VOICE = "live_voice"
-    private const val NARROWBAND_MICS = "narrowband_mics"
+    // New name: the old list flagged a headset after one measurement and is ignored now.
+    private const val NARROWBAND_MICS = "narrowband_mic_strikes"
     private const val LIVE_VOICE_NAME = "live_voice_name"
     // New name, so everyone starts with the new default (off): "Hey Nova" must work without Bluetooth too.
     private const val SLEEP_WITHOUT_HEADSET = "sleep_without_headset_v2"
@@ -82,14 +83,27 @@ object NovaSettings {
         prefs(context).edit().putString(VOICE, name).apply()
     }
 
-    /** Headsets whose mic turned out to be phone-call quality (measured), so "Hey Nova" uses the phone mic with them. */
-    fun isNarrowbandMic(context: Context, device: String): Boolean =
-        device in prefs(context).getStringSet(NARROWBAND_MICS, emptySet()).orEmpty()
+    /**
+     * Headsets whose mic was measured as phone-call quality twice in a row (on separate connections), so
+     * "Hey Nova" uses the phone mic with them. Once isn't enough: on 25 Nov 2026 the R-01 helmet's link came
+     * up in phone-call quality just once, and that single result kept "Hey Nova" off the helmet for days.
+     */
+    fun isNarrowbandMic(context: Context, device: String): Boolean = narrowbandStrikes(context, device) >= NARROWBAND_STRIKES
 
-    fun setNarrowbandMic(context: Context, device: String) {
-        val set = prefs(context).getStringSet(NARROWBAND_MICS, emptySet()).orEmpty() + device
-        prefs(context).edit().putStringSet(NARROWBAND_MICS, set).apply()
+    /** Records one measurement of [device]'s mic. Full quality clears its record. */
+    fun noteMicQuality(context: Context, device: String, narrowband: Boolean): Int {
+        val p = prefs(context)
+        val key = NARROWBAND_MICS + ":" + device
+        val strikes = if (narrowband) narrowbandStrikes(context, device) + 1 else 0
+        p.edit().putInt(key, strikes).remove(OLD_NARROWBAND_MICS).apply()
+        return strikes
     }
+
+    private fun narrowbandStrikes(context: Context, device: String): Int =
+        prefs(context).getInt(NARROWBAND_MICS + ":" + device, 0)
+
+    private const val OLD_NARROWBAND_MICS = "narrowband_mics"
+    private const val NARROWBAND_STRIKES = 2
 
     /** Test: talk through Gemini Live (voice in, voice out) instead of the recognizer + AI + voice engine. */
     fun liveVoice(context: Context): Boolean = prefs(context).getBoolean(LIVE_VOICE, true) // on: used whenever there's a Gemini key

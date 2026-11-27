@@ -51,6 +51,16 @@ object NovaVoice {
 
     fun best(tts: TextToSpeech): Voice? = choices(tts).firstOrNull()
 
+    /**
+     * A Bangla voice for Bangla in messages (the English voice can't say Bangla script). Bangladeshi
+     * first, voices stored on the phone before ones that need the internet. Null if none is installed.
+     */
+    fun bangla(tts: TextToSpeech): Voice? =
+        runCatching { tts.voices.orEmpty() }.getOrDefault(emptySet())
+            .filter { it.locale.language == "bn" && "notInstalled" !in it.features }
+            .sortedWith(compareBy({ it.isNetworkConnectionRequired }, { it.locale.country != "BD" }, { it.name }))
+            .firstOrNull()
+
     /** Gives [tts] the voice chosen in Settings, or the best one. */
     fun apply(context: Context, tts: TextToSpeech) {
         val voices = choices(tts)

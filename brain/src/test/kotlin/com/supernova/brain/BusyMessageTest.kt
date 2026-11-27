@@ -45,9 +45,56 @@ class BusyMessageTest {
     }
 
     @Test
-    fun theBrainHandsItToThePhone() = runTest {
-        val nova = Assistant(contacts = { emptyList() })
+    fun understandsTheMisheardBusinessAndALeadingYes() {
+        // Real recognizer results from 26 Nov 2026.
+        listOf("yes send my business", "yes send my busy message", "just send my busy message")
+            .forEach { assertEquals(Command.SendBusyReply(), LocalParser.parse(it), it) }
+    }
+
+    private fun nova() = Assistant(
+        contacts = { emptyList() },
+        busyText = { BusyMessage.text(null, "Talha", it) },
+        replyTarget = { "Marium Shifa" },
+    )
+
+    @Test
+    fun readsTheBusyMessageOutAndSendsOnlyAfterYes() = runTest {
+        val nova = nova()
         nova.offerToReply() // just after reading a message: "Want to reply?"
-        assertEquals(listOf<Command>(Command.SendBusyReply()), nova.handle("send the busy message").actions)
+        val asked = nova.handle("send the busy message")
+        assertTrue(asked.actions.isEmpty(), "nothing is sent before you say yes")
+        assertTrue(asked.expectsAnswer)
+        assertTrue(asked.speech.startsWith("I'll send Marium Shifa your busy message: \"Hello! I'm SuperNova, Talha's AI assistant."), asked.speech)
+        assertTrue(asked.speech.endsWith("Shall I send it?"), asked.speech)
+        val sent = nova.handle("yes send it")
+        assertEquals(listOf<Command>(Command.SendBusyReply()), sent.actions)
+        assertEquals("", sent.speech, "the phone says how it went")
+    }
+
+    @Test
+    fun noOrAChangeDoesNotSend() = runTest {
+        val nova = nova()
+        nova.offerToReply()
+        nova.handle("send the busy message")
+        assertTrue(nova.handle("no").actions.isEmpty())
+    }
+
+    @Test
+    fun aReplyIsReadOutWithWhoItGoesTo() = runTest {
+        val nova = nova()
+        nova.offerToReply()
+        assertEquals("What should I say?", nova.handle("yes").speech)
+        val asked = nova.handle("I'm stuck in a jam")
+        assertEquals("I'll reply to Marium Shifa: \"I'm stuck in a jam\". Shall I send it?", asked.speech)
+        assertTrue(asked.actions.isEmpty())
+        assertEquals(listOf<Command>(Command.Reply("I'm stuck in a jam")), nova.handle("yes").actions)
+    }
+
+    @Test
+    fun yesToReadingItReadsItInsteadOfSending() = runTest {
+        // 26 Nov 2026: "Shall I read it?" … "yes send the message" sent the busy message without reading.
+        val nova = nova()
+        nova.offerToRead()
+        assertEquals(listOf<Command>(Command.ReadMessages), nova.handle("yes send the message").actions)
     }
 }
