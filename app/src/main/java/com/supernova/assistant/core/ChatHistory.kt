@@ -72,13 +72,16 @@ object ChatHistory {
      * last two weeks and about [maxChars] characters, oldest first, like "[Wed 26 Nov 18:27] User: …".
      * Notes and other people's messages read aloud are left out.
      */
-    fun forAi(before: Long, maxLines: Int = 40, maxChars: Int = 4_000): List<String> {
+    fun forAi(before: Long, maxLines: Int = 40, maxChars: Int = 4_000, skipDays: Set<java.time.LocalDate> = emptySet()): List<String> {
         val since = before - 14L * 24 * 60 * 60_000
+        val dayAgo = before - 24L * 60 * 60_000
         val stamp = SimpleDateFormat("EEE d MMM HH:mm", Locale.ENGLISH)
         val picked = ArrayDeque<String>()
         var chars = 0
         for (line in _lines.value.asReversed()) {
             if (line.at >= before || line.note || line.fromInbox) continue
+            // Older days the diary covers reach the AI as diary entries instead, which keeps her quick.
+            if (line.at < dayAgo && localDate(line.at) in skipDays) continue
             if (line.at < since || picked.size >= maxLines) break
             val text = line.text.replace(Regex("\\s+"), " ").let { if (it.length > 300) it.take(300) + "…" else it }
             val entry = "[${stamp.format(Date(line.at))}] ${if (line.fromNova) "Nova" else "User"}: $text"
@@ -88,6 +91,14 @@ object ChatHistory {
         }
         return picked.toList()
     }
+
+    /** Everything said in conversations (not notes, not other people's messages), for the diary and for looking back. */
+    fun pastLines(): List<com.supernova.brain.PastLine> = _lines.value
+        .filter { !it.note && !it.fromInbox && it.text.isNotBlank() }
+        .map { com.supernova.brain.PastLine(java.time.LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(it.at), java.time.ZoneId.systemDefault()), it.fromNova, it.text) }
+
+    private fun localDate(epochMs: Long): java.time.LocalDate =
+        java.time.Instant.ofEpochMilli(epochMs).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
 
     private fun save() {
         val f = file ?: return

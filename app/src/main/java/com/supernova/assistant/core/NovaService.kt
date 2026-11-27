@@ -72,6 +72,9 @@ import com.supernova.brain.Sims
 import com.supernova.brain.Facts
 import com.supernova.brain.Briefing
 import com.supernova.brain.BriefingInfo
+import com.supernova.brain.Diary
+import com.supernova.brain.DiaryEntry
+import com.supernova.brain.Recall
 import com.supernova.brain.audio.LinkAction
 import com.supernova.brain.audio.WakeMic
 import com.supernova.brain.audio.WakeMicPolicy
@@ -274,6 +277,8 @@ class NovaService : Service() {
     private var testJob: Job? = null
     private var contacts: List<Contact> = emptyList()
     private var brain: LlmBrain? = null
+    private var diaryBrain: LlmBrain? = null
+    private var diaryJob: Job? = null
     private lateinit var assistant: Assistant
     private var lastFullGreetingAt = 0L
     private var wakeListener: WakeWordListener? = null
@@ -348,11 +353,14 @@ class NovaService : Service() {
     private fun rebuildAssistant() {
         val providers = NovaSettings.aiProviders(this)
         brain = providers.takeIf { it.isNotEmpty() }?.let { LlmBrain(ProviderPool(it)) }
+        // Its own copy for writing the diary in the background, so it never gets in a conversation's way.
+        diaryBrain = providers.takeIf { it.isNotEmpty() }?.let { LlmBrain(ProviderPool(it)) }
         assistant = Assistant(
             contacts = { contacts }, ai = brain, sims = ::phoneSims, simMemory = PhoneSimMemory(this), memory = PhoneMemory(this),
             busyText = { note -> com.supernova.brain.BusyMessage.text(NovaSettings.busyReplyTemplate(this), yourName(), note) },
             replyTarget = { MessageInbox.current?.sender },
-            earlierConversation = { ChatHistory.forAi(before = conversationStartedAt.takeIf { it > 0 } ?: System.currentTimeMillis()) },
+            earlierConversation = ::earlierForAi,
+            diary = { Diary.forPrompt(DiaryStore.entries(), java.time.LocalDate.now()) },
             missedCall = ::recentMissedCall,
             busyCaller = ::busyCaller,
             busyCallText = { note -> com.supernova.brain.BusyMessage.forCall(NovaSettings.busyReplyTemplate(this), yourName(), note) },
@@ -418,6 +426,7 @@ class NovaService : Service() {
                 addChat(fromNova = true, answer.ifBlank { "Done." }, via = answeredBy?.name, typed = true, fromInbox = takeInboxFlag())
                 noteMemoryChanges(before)
                 askedToReply = false // only a spoken conversation keeps listening for an answer
+                writeDiary()
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -437,6 +446,46 @@ class NovaService : Service() {
     /** Android ran Nova just to answer a typed message: stop again once that's done (Nova mode stays off). */
     private fun stopIfIdle() {
         if (!_running.value && typingJobs == 0 && testJob?.isActive != true) stopSelf()
+    }
+
+    /** The end of your earlier conversations for the AI; older days the diary covers come as diary entries instead. */
+    private fun earlierForAi(): List<String> = ChatHistory.forAi(
+        before = conversationStartedAt.takeIf { it > 0 } ?: System.currentTimeMillis(),
+        skipDays = Diary.coveredDays(DiaryStore.entries()),
+    )
+
+    /**
+     * Writes the diary for finished days that had conversations: one AI request per day, in the background
+     * and never during a conversation. A day that fails (no internet) is simply tried again next time.
+     */
+    private fun writeDiary() {
+        val ai = diaryBrain ?: return
+        if (diaryJob?.isActive == true) return
+        diaryJob = scope.launch {
+            delay(20_000) // after starting up or a conversation, not while you're talking
+            val lines = withContext(Dispatchers.Default) { ChatHistory.pastLines() }
+            val today = java.time.LocalDate.now()
+            for (day in Diary.daysToWrite(lines, DiaryStore.entries(), today)) {
+                if (testJob?.isActive == true) break // a conversation started: next time
+                val text = Diary.dayText(lines.filter { it.at.toLocalDate() == day })
+                val reply = withTimeoutOrNull(25_000) {
+                    runCatching { ai.ask(listOf(ChatMessage("user", text)), Diary.WRITER_PROMPT, allowTools = false).speech }.getOrNull()
+                }
+                val entry = Diary.entryFrom(reply)
+                if (entry == null) {
+                    EventLog.add("DIARY", "Couldn't write the diary for $day yet (no answer from the AI)")
+                    break
+                }
+                DiaryStore.put(DiaryEntry(day, entry))
+                EventLog.add("DIARY", if (entry.isEmpty()) "Nothing worth keeping from $day" else "Diary for $day: $entry")
+            }
+        }
+    }
+
+    /** "What did I tell you about Karim?", "What did we talk about on Tuesday?": the diary and earlier conversations. */
+    private fun recall(command: Command.Recall): String {
+        val date = command.date?.let { runCatching { java.time.LocalDate.parse(it.trim()) }.getOrNull() }
+        return Recall.search(DiaryStore.entries(), ChatHistory.pastLines(), command.query, date, java.time.LocalDate.now())
     }
 
     /** Shows in the chat what Nova just saved to or removed from her memory, so you can check it. */
@@ -490,6 +539,7 @@ class NovaService : Service() {
         startVoice()
         updateWakeListening()
         mainHandler.postDelayed(wakeCheck, WAKE_CHECK_MS)
+        writeDiary() // any finished day not written yet
     }
 
     /** Starts the voice engine chosen in Settings (Google's if none was chosen). */
@@ -1177,6 +1227,7 @@ class NovaService : Service() {
                 _talking.value = false
                 testJob = null
                 updateWakeListening()
+                writeDiary()
             }
         }
     }
@@ -1338,7 +1389,8 @@ class NovaService : Service() {
         """.trimIndent() + "\n" + Nova.systemPrompt(
             java.time.LocalDateTime.now(),
             assistant.memory.facts(),
-            ChatHistory.forAi(before = conversationStartedAt), // so she remembers earlier conversations
+            earlierForAi(), // so she remembers earlier conversations
+            Diary.forPrompt(DiaryStore.entries(), java.time.LocalDate.now()),
         ) + """
 
             You are talking live, by voice, in real time: keep it short, warm and natural, and react like a person.
@@ -1573,7 +1625,8 @@ class NovaService : Service() {
             command is Command.SendText || command is Command.ShareLocation || command is Command.SendBusyReply ||
             command is Command.Navigate || command is Command.Traffic || command == Command.StopNavigation ||
             command == Command.ReadNotes || command == Command.DeleteNotes || command is Command.CancelReminder ||
-            command is Command.AddEmergencyContact || command == Command.Sos || command == Command.WhoCalled
+            command is Command.AddEmergencyContact || command == Command.Sos || command == Command.WhoCalled ||
+            command is Command.Recall
 
     private suspend fun answerRightAway(command: Command): String = when (command) {
         Command.TellBattery -> {
@@ -1607,6 +1660,7 @@ class NovaService : Service() {
         Command.Sos -> emergency()
         Command.CancelReminders -> cancelReminders()
         Command.WhoCalled -> whoCalled()
+        is Command.Recall -> recall(command)
         else -> whatIsPlaying()
     }
 

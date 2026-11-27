@@ -603,6 +603,13 @@ class LiveSession(
         )
         tool("call_back", "Call back whoever's call the user missed most recently (\"call them back\", \"return the call\").")
         tool("who_called", "Get the user's missed calls from the last day, to tell them who called.")
+        tool(
+            "recall",
+            "Look back at earlier days, Nova's diary and past conversations, when the user asks what they said, did or planned " +
+                "before and it isn't in what you already know. Give a topic, or a day, or both.",
+            Triple("query", "A topic or name to look for, e.g. Karim or Cox's Bazar", false),
+            Triple("date", "One day as YYYY-MM-DD, e.g. for last Tuesday", false),
+        )
         tool("save_note", "Save a short note.", Triple("text", "The note", true))
         tool("read_notes", "Get the user's saved notes, to read them aloud.")
         tool("list_reminders", "Get the user's upcoming reminders and timers.")

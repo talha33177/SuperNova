@@ -104,7 +104,13 @@ object Nova {
      * Instructions for the AI, so it answers as Nova. [earlier] is the end of your earlier conversations
      * with her ("[Wed 26 Nov 18:27] User: …"), oldest first, so she remembers what you talked about.
      */
-    fun systemPrompt(now: LocalDateTime, facts: List<String> = emptyList(), earlier: List<String> = emptyList()): String {
+    fun systemPrompt(
+        now: LocalDateTime,
+        facts: List<String> = emptyList(),
+        earlier: List<String> = emptyList(),
+        /** Nova's diary of earlier days ("- Thu 26 Nov: …"), oldest first (see Diary). */
+        diary: List<String> = emptyList(),
+    ): String {
         val date = now.format(DateTimeFormatter.ofPattern("EEEE d MMMM yyyy, HH:mm", Locale.ENGLISH))
         val known = if (facts.isEmpty()) {
             "You don't know anything about the user yet."
@@ -112,9 +118,16 @@ object Nova {
             "What you know about the user (in their words; use it naturally, don't list it):\n" +
                 facts.joinToString("\n") { "- $it" }
         }
-        val before = if (earlier.isEmpty()) {
+        val days = if (diary.isEmpty()) {
             ""
         } else {
+            "\nYour diary of earlier days (what mattered, oldest first). Remember it like a friend would, and use the recall " +
+                "tool to look further back or for details:\n" + diary.joinToString("\n")
+        }
+        val before = if (earlier.isEmpty()) {
+            days
+        } else {
+            days +
             "\nYour earlier conversations with the user, oldest first. Remember them like a friend would: pick up " +
                 "where you left off when it fits, and answer questions about them, but don't repeat them unprompted:\n" +
                 earlier.joinToString("\n")

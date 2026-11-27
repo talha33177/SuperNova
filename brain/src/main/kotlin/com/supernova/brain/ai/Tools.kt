@@ -85,6 +85,14 @@ object Tools {
         tool("emergency", "The user is in danger or had an accident: alert their emergency contacts.")
         tool("call_back", "Call back whoever's call the user missed most recently.")
         tool("who_called", "Get the user's recent missed calls, to tell them who called.")
+        tool(
+            "recall",
+            "Look back at earlier days: Nova's diary and past conversations. Use it when the user asks what they said, " +
+                "did or planned before and it isn't in what you already know. Give a topic, or a day, or both.",
+        ) {
+            string("query", "A topic or name to look for, e.g. Karim or Cox's Bazar")
+            string("date", "One day, as YYYY-MM-DD, e.g. for last Tuesday")
+        }
         tool("save_note", "Save a short note for the user.") {
             string("text", "The note", required = true)
         }
@@ -132,6 +140,7 @@ object Tools {
         "emergency" -> Command.Sos
         "call_back" -> Command.CallBack
         "who_called" -> Command.WhoCalled
+        "recall" -> Command.Recall(args.text("query"), args.text("date")).takeIf { it.query != null || it.date != null }
         "get_battery" -> Command.TellBattery
         else -> null
     }

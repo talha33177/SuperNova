@@ -104,6 +104,7 @@ private fun describe(command: Command): String = when (command) {
     Command.Sos -> "send your location to your emergency contacts and call the first one"
     Command.CallBack -> "call back whoever called last"
     Command.WhoCalled -> "say who called"
+    is Command.Recall -> "look back at " + listOfNotNull(command.query, command.date).joinToString(" on ")
     Command.Cancel -> "nothing"
     is Command.Remember -> "remember: ${command.fact}"
     is Command.Forget -> "forget " + (command.about ?: "the last thing you told her")

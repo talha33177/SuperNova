@@ -26,6 +26,8 @@ data class SetupStatus(
     val liveVoiceName: String,
     /** What Nova remembers about you, oldest first. */
     val memoryFacts: List<String>,
+    /** Nova's diary, newest first ("Fri 27 Nov: …"). */
+    val diary: List<String>,
     /** Nova may open Google Maps from the background ("Display over other apps"). */
     val canOpenMaps: Boolean,
     /** Your emergency contacts' names, in the order Nova alerts them. */
@@ -66,6 +68,7 @@ class NovaActions(
     val chooseLiveVoice: (String) -> Unit,
     val forgetFact: (String) -> Unit,
     val forgetAllFacts: () -> Unit,
+    val clearDiary: () -> Unit,
     /** Sends what you typed in the chat to Nova. */
     val sendChat: (String) -> Unit,
     /** Deletes the saved conversation (what Nova remembers of earlier conversations). */

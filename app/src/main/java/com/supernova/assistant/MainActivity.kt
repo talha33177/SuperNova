@@ -179,6 +179,11 @@ class MainActivity : ComponentActivity() {
                 EventLog.add("MEMORY", "Forgot everything")
                 refresh()
             },
+            clearDiary = {
+                com.supernova.assistant.core.DiaryStore.clear()
+                EventLog.add("DIARY", "Diary cleared")
+                refresh()
+            },
             sendChat = { text -> NovaService.type(this, text) },
             clearChat = {
                 com.supernova.assistant.core.ChatHistory.clear()
@@ -316,6 +321,8 @@ class MainActivity : ComponentActivity() {
         liveVoice = NovaSettings.liveVoice(this),
         liveVoiceName = NovaSettings.liveVoiceName(this),
         memoryFacts = PhoneMemory(this).facts(),
+        diary = com.supernova.assistant.core.DiaryStore.entries().filter { it.text.isNotBlank() }.sortedByDescending { it.date }
+            .map { it.date.format(java.time.format.DateTimeFormatter.ofPattern("EEE d MMM", java.util.Locale.ENGLISH)) + ": " + it.text },
         aiKeys = (NovaSettings.AI_SERVICES + NovaSettings.TRAFFIC_SERVICE).associateWith { NovaSettings.aiKey(this, it) != null },
         canOpenMaps = android.provider.Settings.canDrawOverlays(this),
         emergencyContacts = EmergencyContacts.all(this).map { it.name },

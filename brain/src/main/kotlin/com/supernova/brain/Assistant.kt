@@ -77,6 +77,8 @@ class Assistant(
      * you use for nearly all calls. Null when there's no clear answer (then Nova asks).
      */
     private val usualSim: (number: String?) -> Int? = { null },
+    /** Nova's diary of earlier days for the AI ("- Thu 26 Nov: …"), see Diary. */
+    private val diary: () -> List<String> = { emptyList() },
 ) {
     private sealed interface Pending {
         data class ChooseContact(val command: Command, val options: List<Contact>) : Pending
@@ -214,8 +216,8 @@ class Assistant(
         LooseParser.parseConfident(text)?.let { return perform(it, now) }
         val brain = ai ?: return LooseParser.parse(text)?.let { perform(it, now) } ?: NovaReply(CANT_HELP)
         return try {
-            val earlier = earlierConversation()
-            val answer = brain.ask(history.toList() + ChatMessage("user", text), Nova.systemPrompt(now, memory.facts(), earlier))
+            val instructions = Nova.systemPrompt(now, memory.facts(), earlierConversation(), diary())
+            val answer = brain.ask(history.toList() + ChatMessage("user", text), instructions)
             // Facts the AI noticed in the conversation are saved quietly; her spoken answer stays as it is.
             // Out-of-date facts go first, so a correction ("my office ends at 6:30 now") keeps its new fact.
             val outdated = answer.commands.filterIsInstance<Command.ForgetFact>()
@@ -227,7 +229,7 @@ class Assistant(
                 // The AI only changed what Nova knows and said nothing: ask again for an answer, without tools this time.
                 val spoken = answer.speech?.takeIf { it.isNotBlank() }
                     ?: runCatching {
-                        brain.ask(history.toList() + ChatMessage("user", text), Nova.systemPrompt(now, memory.facts(), earlier), allowTools = false).speech
+                        brain.ask(history.toList() + ChatMessage("user", text), Nova.systemPrompt(now, memory.facts(), earlierConversation(), diary()), allowTools = false).speech
                     }.getOrNull()?.takeIf { it.isNotBlank() }
                 NovaReply(spoken ?: "Got it.")
             } else if (actions.isNotEmpty()) {
@@ -323,6 +325,7 @@ class Assistant(
         is Command.Call -> withContact(command, command.contact) { c -> dial(command.copy(contact = c.name, number = c.number)) }
         Command.CallBack -> missedCall()?.let { callBack(it.caller) } ?: NovaReply("I don't know who called last.")
         Command.WhoCalled -> NovaReply("", listOf(command)) // the phone has the call log
+        is Command.Recall -> NovaReply("", listOf(command)) // the phone has the diary and earlier conversations
         // Starting music or skipping a song hands the audio back to the music, so Nova stops listening.
         is Command.Media -> NovaReply(
             mediaSpeech(command.action),

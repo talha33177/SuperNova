@@ -207,6 +207,13 @@ fun SettingsScreen(status: SetupStatus, actions: NovaActions, onBack: () -> Unit
                             "where you left off. Messages she read out to you aren't included.",
                     )
                     if (chatLines.isNotEmpty()) WideButton("Clear conversation history", onClick = actions.clearChat)
+                    Hint(
+                        "Her diary: once a day is over, a few lines about what mattered in your conversations, so she " +
+                            "remembers earlier days without reading them all every time. Kept only on this phone; your AI " +
+                            "service writes each day's lines from that day's conversation.",
+                    )
+                    status.diary.take(7).forEach { line -> Text(line, style = MaterialTheme.typography.bodySmall) }
+                    if (status.diary.isNotEmpty()) WideButton("Forget the diary", onClick = actions.clearDiary)
                 }
             }
             item {

@@ -52,6 +52,12 @@ sealed interface Command {
 
     /** "Who called?": your recent missed calls. */
     data object WhoCalled : Command
+
+    /**
+     * Looking back at earlier days (the diary and old conversations): about a topic ([query], "Karim"), or
+     * on one day ([date], YYYY-MM-DD). The phone has them, so the phone answers.
+     */
+    data class Recall(val query: String? = null, val date: String? = null) : Command
     data object Cancel : Command
 
     // Memory
