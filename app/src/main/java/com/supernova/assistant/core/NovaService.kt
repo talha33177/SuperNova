@@ -75,6 +75,7 @@ import com.supernova.brain.BriefingInfo
 import com.supernova.brain.Diary
 import com.supernova.brain.DiaryEntry
 import com.supernova.brain.Recall
+import com.supernova.brain.Situation
 import com.supernova.brain.audio.LinkAction
 import com.supernova.brain.audio.WakeMic
 import com.supernova.brain.audio.WakeMicPolicy
@@ -361,6 +362,7 @@ class NovaService : Service() {
             replyTarget = { MessageInbox.current?.sender },
             earlierConversation = ::earlierForAi,
             diary = { Diary.forPrompt(DiaryStore.entries(), java.time.LocalDate.now()) },
+            onTheGo = { helmet.connectedHeadsets().isNotEmpty() }, // with a headset: short answers; at the phone: a little more
             missedCall = ::recentMissedCall,
             busyCaller = ::busyCaller,
             busyCallText = { note -> com.supernova.brain.BusyMessage.forCall(NovaSettings.busyReplyTemplate(this), yourName(), note) },
@@ -418,7 +420,7 @@ class NovaService : Service() {
                 // With Nova mode off, the contacts aren't loaded yet ("call Ammu").
                 if (contacts.isEmpty()) contacts = withContext(Dispatchers.IO) { PhoneContacts.load(this@NovaService) }
                 val before = assistant.memory.facts()
-                val reply = assistant.handle(words)
+                val reply = assistant.handle(words, typed = true) // a written answer, a little longer when it helps
                 val answer = answerFor(reply, toCarryOut)
                 brain?.takeProblems()?.forEach { EventLog.add("AI", it) }
                 val answeredBy = brain?.takeAnsweredBy()
@@ -1391,6 +1393,7 @@ class NovaService : Service() {
             assistant.memory.facts(),
             earlierForAi(), // so she remembers earlier conversations
             Diary.forPrompt(DiaryStore.entries(), java.time.LocalDate.now()),
+            situation = if (linked) Situation.ON_THE_GO else Situation.AT_THE_PHONE,
         ) + """
 
             You are talking live, by voice, in real time: keep it short, warm and natural, and react like a person.

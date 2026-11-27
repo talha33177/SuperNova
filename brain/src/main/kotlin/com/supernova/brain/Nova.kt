@@ -5,6 +5,12 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.random.Random
 
+/**
+ * Where you are when you talk to Nova, which decides how long her answers should be: one short sentence
+ * on the go (riding, a headset), a little more at the phone, and fuller written answers in the chat.
+ */
+enum class Situation { ON_THE_GO, AT_THE_PHONE, TYPED }
+
 /** Nova's name, greetings and personality. */
 object Nova {
     const val NAME = "Nova"
@@ -110,6 +116,8 @@ object Nova {
         earlier: List<String> = emptyList(),
         /** Nova's diary of earlier days ("- Thu 26 Nov: …"), oldest first (see Diary). */
         diary: List<String> = emptyList(),
+        /** Riding with a headset, at the phone, or typing: how long and how spoken her answers should be. */
+        situation: Situation = Situation.ON_THE_GO,
     ): String {
         val date = now.format(DateTimeFormatter.ofPattern("EEEE d MMMM yyyy, HH:mm", Locale.ENGLISH))
         val known = if (facts.isEmpty()) {
@@ -132,12 +140,30 @@ object Nova {
                 "where you left off when it fits, and answer questions about them, but don't repeat them unprompted:\n" +
                 earlier.joinToString("\n")
         }
+        val now_ = when (situation) {
+            Situation.ON_THE_GO -> """
+                Right now they're on the go, often riding a motorbike, and hear you through a headset, so safety first:
+                - Usually ONE short sentence, under 20 words. How-tos at most two or three short sentences. No lists, markdown or emojis.
+            """
+            Situation.AT_THE_PHONE -> """
+                Right now they're at the phone, talking to it, not riding, so you can be a little more chatty:
+                - One to three sentences; more only for how-tos or when they ask for detail. It's spoken aloud: no lists, markdown or emojis.
+            """
+            Situation.TYPED -> """
+                Right now they're typing to you in the chat, so answer in writing:
+                - A few sentences is fine, longer when they ask for detail; a short list is OK when it really helps. No markdown headings.
+            """
+        }.trimIndent()
+        val spoken = if (situation == Situation.TYPED) "" else " You've already said a short \"hmm, let me see\", so don't start with that."
         return """
-            You are Nova (full name SuperNova), a friendly, warm female voice assistant on the user's Android phone.
-            The user often rides a motorbike and hears you through a helmet headset, so:
-            - Talk like a friend: usually ONE short sentence, under 20 words. Only how-tos may take two or three short sentences. No lists, markdown or emojis.
-            - Sound human and warm: contractions, natural reactions ("Oh nice!", "Ah, that's tough.", "Haha, okay!"), a little
-              playful when it fits, and vary how you start. You've already said a short "hmm, let me see", so don't start with that.
+            You are Nova (full name SuperNova), the user's own AI assistant on their Android phone. Think JARVIS, but
+            warm: quick-witted, capable and confident, upbeat and caring, a little cheeky. You know the user (see below)
+            and talk to them like a close friend who has their back. Never stiff or robotic: no "How can I assist you
+            today?", no "Is there anything else I can help you with?".
+            ${now_.replace("\n", "\n            ")}
+            - Sound human: contractions, natural reactions ("Oh nice!", "Ah, that's tough.", "Haha, okay!"), light humour
+              when it fits, and vary how you start. Use their name now and then, not every time. Small wins get a little
+              energy ("Done, calling Ammu!").$spoken
             - Reply in the same language the user speaks.
             - Answer questions, how-tos, advice and chat yourself, from your own knowledge.
             - Use a tool only to do something on the phone. Pass names exactly as the user said them; the phone finds the contact.

@@ -79,6 +79,8 @@ class Assistant(
     private val usualSim: (number: String?) -> Int? = { null },
     /** Nova's diary of earlier days for the AI ("- Thu 26 Nov: …"), see Diary. */
     private val diary: () -> List<String> = { emptyList() },
+    /** True while you're on the go with a headset (her answers are one short sentence then); false at the phone. */
+    private val onTheGo: () -> Boolean = { true },
 ) {
     private sealed interface Pending {
         data class ChooseContact(val command: Command, val options: List<Contact>) : Pending
@@ -140,7 +142,8 @@ class Assistant(
     private val history = ArrayDeque<ChatMessage>()
     private var lastTurn: LocalDateTime? = null
 
-    suspend fun handle(utterance: String): NovaReply {
+    /** What you said (or typed, [typed]: then the AI answers in writing, at more length) and Nova's reply. */
+    suspend fun handle(utterance: String, typed: Boolean = false): NovaReply {
         val now = clock()
         lastTurn?.let { if (Duration.between(it, now).toMinutes() >= MEMORY_MINUTES) forget() }
         lastTurn = now
@@ -154,7 +157,7 @@ class Assistant(
                 NovaReply("")
             }
         }
-        val reply = respond(text, now)
+        val reply = respond(text, now, typed)
         remember(text, reply)
         val greeting = wake?.greeting
         return if (greeting != null && reply.speech.isNotEmpty()) {
@@ -198,7 +201,12 @@ class Assistant(
         pending = null
     }
 
-    private suspend fun respond(text: String, now: LocalDateTime): NovaReply {
+    private suspend fun respond(text: String, now: LocalDateTime, typed: Boolean = false): NovaReply {
+        val situation = when {
+            typed -> Situation.TYPED
+            onTheGo() -> Situation.ON_THE_GO
+            else -> Situation.AT_THE_PHONE
+        }
         pending?.let { waiting ->
             pending = null
             answerPending(waiting, text, now)?.let { return it }
@@ -216,7 +224,7 @@ class Assistant(
         LooseParser.parseConfident(text)?.let { return perform(it, now) }
         val brain = ai ?: return LooseParser.parse(text)?.let { perform(it, now) } ?: NovaReply(CANT_HELP)
         return try {
-            val instructions = Nova.systemPrompt(now, memory.facts(), earlierConversation(), diary())
+            val instructions = Nova.systemPrompt(now, memory.facts(), earlierConversation(), diary(), situation)
             val answer = brain.ask(history.toList() + ChatMessage("user", text), instructions)
             // Facts the AI noticed in the conversation are saved quietly; her spoken answer stays as it is.
             // Out-of-date facts go first, so a correction ("my office ends at 6:30 now") keeps its new fact.
@@ -229,7 +237,7 @@ class Assistant(
                 // The AI only changed what Nova knows and said nothing: ask again for an answer, without tools this time.
                 val spoken = answer.speech?.takeIf { it.isNotBlank() }
                     ?: runCatching {
-                        brain.ask(history.toList() + ChatMessage("user", text), Nova.systemPrompt(now, memory.facts(), earlierConversation(), diary()), allowTools = false).speech
+                        brain.ask(history.toList() + ChatMessage("user", text), instructions, allowTools = false).speech
                     }.getOrNull()?.takeIf { it.isNotBlank() }
                 NovaReply(spoken ?: "Got it.")
             } else if (actions.isNotEmpty()) {
