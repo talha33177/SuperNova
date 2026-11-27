@@ -115,6 +115,9 @@ class WakeWordListener(private val context: Context, private val onWake: (String
         var heard: String? = null
         var micChecked = false
         var loudest = 0
+        var loudBurst = false
+        var quietAfterLoud = 0
+        var lastMissAt = 0L
         var samplesSeen = 0
         val recent = ShortArray(SAMPLE_RATE * 10) // the last 10 seconds, saved for checking what the detector heard
         var recentAt = 0
@@ -158,10 +161,24 @@ class WakeWordListener(private val context: Context, private val onWake: (String
                 }
                 if (levelCount >= SAMPLE_RATE * 20) { // every 20 seconds: how loud the mic is
                     EventLog.add("WAKE", "Mic level: peak ${dbfs(levelPeak.toDouble())} dB, average ${dbfs(kotlin.math.sqrt(levelSum / levelCount))} dB")
-                    // Loud speech but no "Hey Nova" in these 20 s: keep the last 10 s, to check what was missed. The last
-                    // few are also kept with their time (wake-miss-HHmmss.wav), so each miss can be measured on the PC.
-                    if (dbfs(levelPeak.toDouble()) > -35) saveRecent(recent, recentAt, recentFull, asMiss = true)
+                    // Loud speech but no "Hey Nova" in these 20 s: keep the last 10 s, to check what was missed.
+                    if (dbfs(levelPeak.toDouble()) > -35) saveRecent(recent, recentAt, recentFull)
                     levelPeak = 0; levelSum = 0.0; levelCount = 0
+                }
+                // Something loud (speech) that ended 1.5 s ago without waking Nova: keep the 10 s around it with its
+                // time (wake-miss-HHmmss.wav), so each missed "Hey Nova" can be replayed on the PC. (Saving every 20 s
+                // instead often cut the words off, 27 Nov.)
+                var chunkPeak = 0
+                for (i in 0 until read) chunkPeak = maxOf(chunkPeak, kotlin.math.abs(chunk[i].toInt()))
+                if (chunkPeak > LOUD_PEAK) {
+                    loudBurst = true
+                    quietAfterLoud = 0
+                } else if (loudBurst && ++quietAfterLoud >= 15) {
+                    loudBurst = false
+                    if (readAt - lastMissAt > 5_000) {
+                        lastMissAt = readAt
+                        saveRecent(recent, recentAt, recentFull, asMiss = true)
+                    }
                 }
                 if (!micChecked) {
                     for (i in 0 until read) loudest = maxOf(loudest, kotlin.math.abs(chunk[i].toInt()))
@@ -262,5 +279,8 @@ class WakeWordListener(private val context: Context, private val onWake: (String
 
         /** Recent "loud speech, no Hey Nova" clips kept on the phone (10 s each, about 320 KB). */
         const val MISSES_KEPT = 5
+
+        /** A 100 ms chunk with a peak above this (about -35 dBFS) counts as speech for saving misses. */
+        const val LOUD_PEAK = 580
     }
 }

@@ -65,3 +65,17 @@ detector must be reproduced in these tests, or they measure something the phone 
 When the phone hears loud speech but no "Hey Nova", it keeps the last 10 seconds as
 `files/wake-miss-HHmmss.wav` (the last 5). Copy one off with
 `adb exec-out run-as com.supernova.assistant cat files/wake-miss-HHmmss.wav > miss.wav` and replay it.
+
+## "Hey Noba" (27 Nov 2026)
+
+Bangla has no "v" sound, so "Nova" often comes out closer to "Noba". The wake model itself, used as a rough
+recognizer on the user's missed clips, heard "hey noba", "nobod" and "over". Each candidate spelling was
+tested on its own, then the whole list as the phone runs it (one stream, half volume, 1.5 / 0.25):
+
+| List | user's missed clips caught (of 4) | all real + test clips | false wake-ups (9 clips without the phrase) |
+|---|---|---|---|
+| before | 1 | 12 | 0 |
+| plus `▁HE Y ▁NO B A @HEY_NOBA` | 4 | 15 | 0 |
+
+The clips without the phrase include "nobody", "I know", "a novel", "over and over" and "Lenovo" spoken by
+the Windows voices (made with System.Speech at 16 kHz mono). "A NOVA" was rejected: it woke up on "a novel".
