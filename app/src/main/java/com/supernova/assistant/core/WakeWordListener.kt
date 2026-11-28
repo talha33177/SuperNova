@@ -32,6 +32,13 @@ class WakeWordListener(private val context: Context, private val onWake: (String
     val isListening: Boolean get() = listening
 
     /**
+     * The phone's own mic without the call processing (VOICE_RECOGNITION, no echo canceller): for the "Hey
+     * Nova" test's comparison. Takes effect the next time listening starts.
+     */
+    @Volatile
+    var plainPhoneMic = false
+
+    /**
      * When the mic last gave audio at all, and when that audio last had any sound in it
      * (SystemClock.elapsedRealtime), so Nova's check can tell a stalled or dead mic (all zeros) and fix it.
      */
@@ -98,8 +105,10 @@ class WakeWordListener(private val context: Context, private val onWake: (String
         // Phone mic: VOICE_COMMUNICATION turns on the phone's call-style processing, so the echo
         // canceller can remove music from the speaker. Headset: the helmet already cleans up its own
         // mic, and the phone's call processing on top can distort the voice, so use the plain speech source.
+        // The "Hey Nova" test can try the phone's mic plain too, to compare (28 Nov: misses on the phone's mic).
+        val plain = !headset && plainPhoneMic
         val recorder = AudioRecord(
-            if (headset) MediaRecorder.AudioSource.VOICE_RECOGNITION else MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+            if (headset || plain) MediaRecorder.AudioSource.VOICE_RECOGNITION else MediaRecorder.AudioSource.VOICE_COMMUNICATION,
             SAMPLE_RATE,
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT,
@@ -112,7 +121,7 @@ class WakeWordListener(private val context: Context, private val onWake: (String
             listening = false
             return
         }
-        val echoCanceller = if (!headset && AcousticEchoCanceler.isAvailable()) {
+        val echoCanceller = if (!headset && !plain && AcousticEchoCanceler.isAvailable()) {
             AcousticEchoCanceler.create(recorder.audioSessionId)?.apply { enabled = true }
         } else {
             null
@@ -135,8 +144,11 @@ class WakeWordListener(private val context: Context, private val onWake: (String
         recorder.startRecording()
         EventLog.add(
             "WAKE",
-            "Listening for \"Hey Nova\" through $micName" +
-                if (echoCanceller?.enabled == true) " (echo cancelling on)" else " (no echo cancelling on this phone)",
+            "Listening for \"Hey Nova\" through $micName" + when {
+                plain -> " (plain: no call processing, no echo cancelling)"
+                echoCanceller?.enabled == true -> " (echo cancelling on)"
+                else -> " (no echo cancelling on this phone)"
+            },
         )
         try {
             while (listening && heard == null) {

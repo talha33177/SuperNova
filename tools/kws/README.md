@@ -111,3 +111,16 @@ restarts are silent, so the times line up). Daily-use misses (`wake-miss-*`) are
 on 28 Nov the user's quiet tries on the phone's mic never reached them. To find each missed try:
 
     adb exec-out run-as com.supernova.assistant cat files/wake-test-HHmmss.wav > test.wav
+
+## Phone mic: call processing or plain? (28 Nov 2026, to be measured)
+
+On the phone's own mic, "Hey Nova" listens through Android's call-style processing (VOICE_COMMUNICATION, so
+the echo canceller can remove music from the phone's speaker). Twice on 28 Nov it caught the user's tries
+for a few minutes and then none for 5+ minutes after a conversation, in a quiet room too, while the saved
+misses held only other people's talk (the PC finds no wake phrase in them at any setting, and they are not
+narrowband: up to 19 % of their energy is above 4 kHz). Two tools to find out:
+
+- Diagnostics has a second test, "The same with the phone's plain mic" (VOICE_RECOGNITION, no call
+  processing, no echo canceller). Run both in the same place and compare the counts and the recordings.
+- Starting Nova by hand while "Hey Nova" was listening keeps the last 10 s as `files/wake-manual-HHmmss.wav`
+  (the last 5): the moment the user gives up and presses the button is right after the missed tries.

@@ -61,12 +61,17 @@ fun DiagnosticsScreen(running: Boolean, log: List<LogEntry>, actions: NovaAction
                     }
                     SectionLabel("“Hey Nova”")
                     GroupOf(
-                        listOf<@Composable () -> Unit>({ TestRow("Count “Hey Nova” for a minute", NovaService.Test.WAKE_COUNT) }),
+                        listOf<@Composable () -> Unit>(
+                            { TestRow("Count “Hey Nova” for a minute", NovaService.Test.WAKE_COUNT) },
+                            { TestRow("The same with the phone's plain mic", NovaService.Test.WAKE_COUNT_PLAIN) },
+                        ),
                         inset = 16.dp,
                     )
                     Footnote(
                         "Say it 10 times, a few seconds apart, the way you would on the bike. Nova beeps for each one she " +
-                            "hears, then tells you the count. The whole minute is recorded, so every missed one can be checked.",
+                            "hears, then tells you the count. The whole minute is recorded, so every missed one can be checked. " +
+                            "Without a headset, run both tests in the same place: the second uses the phone's mic without its " +
+                            "call processing, to see which hears you better.",
                     )
                     SectionLabel("Headset")
                     GroupOf(

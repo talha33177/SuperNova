@@ -130,6 +130,9 @@ class NovaService : Service() {
 
         /** For a minute, each "Hey Nova" is counted (with a beep) instead of answered: say it 10 times. */
         WAKE_COUNT("\"Hey Nova\" test", countdown = false),
+
+        /** The same with the phone's mic plain (no call processing), to compare the two in the same place. */
+        WAKE_COUNT_PLAIN("\"Hey Nova\" test, plain mic", countdown = false),
     }
 
     companion object {
@@ -1236,9 +1239,10 @@ class NovaService : Service() {
      * The "Hey Nova" test: for a minute (or 10 hits), each "Hey Nova" is counted with a short beep and Nova
      * goes straight back to listening, so you can say it 10 times and hear how many she caught. Missed tries
      * are saved as wake-miss-*.wav as always, for tuning on the PC. Her instructions avoid the wake phrase,
-     * so her own voice can't set it off.
+     * so her own voice can't set it off. [plainMic]: the phone's own mic without call processing, to
+     * compare the two in the same place (it changes nothing with a headset, which uses its own mic).
      */
-    private fun startWakeCount() {
+    private fun startWakeCount(plainMic: Boolean = false) {
         if (!NovaSettings.wakeWord(this)) {
             EventLog.add("TEST", "Turn on \"Hey Nova\" in Settings first")
             return
@@ -1250,13 +1254,30 @@ class NovaService : Service() {
         wakeCount = WakeCount()
         WakeTestRecorder.start() // the whole minute, quiet tries too, for finding each miss on the PC
         mainHandler.postDelayed(wakeCountOver, WAKE_COUNT_MS)
-        EventLog.add("TEST", "\"Hey Nova\" test: say it $WAKE_COUNT_TRIES times in the next minute, a few seconds apart")
+        EventLog.add(
+            "TEST",
+            "\"Hey Nova\" test${if (plainMic) " with the plain phone mic" else ""}: say it $WAKE_COUNT_TRIES times in the next minute, a few seconds apart",
+        )
         scope.launch {
             withAudioFocus(callAudio = wakeOnHeadset) {
                 say("Ready for the test. Call me ten times, a few seconds apart. I'll beep each time I hear you.", viaCallAudio = wakeOnHeadset)
             }
         }
-        updateWakeListening()
+        usePlainPhoneMic(plainMic)
+    }
+
+    /** Listens with the phone's plain mic or its usual call-processed one (restarting the listener to switch). */
+    private fun usePlainPhoneMic(plain: Boolean) {
+        val listener = wakeListener
+        if (listener == null || listener.plainPhoneMic == plain) {
+            updateWakeListening()
+            return
+        }
+        listener.plainPhoneMic = plain
+        scope.launch {
+            withContext(Dispatchers.IO) { listener.stop() }
+            updateWakeListening()
+        }
     }
 
     /** Counts one "Hey Nova" during the test. Returns false when no test is running. */
@@ -1275,7 +1296,13 @@ class NovaService : Service() {
         wakeCount = null
         mainHandler.removeCallbacks(wakeCountOver)
         val recording = WakeTestRecorder.stop(filesDir)
-        EventLog.add("TEST", "\"Hey Nova\" test: heard it ${count.heard} times in a minute" + (recording?.let { " (everything the mic heard: $it)" } ?: ""))
+        val plain = wakeListener?.plainPhoneMic == true
+        EventLog.add(
+            "TEST",
+            "\"Hey Nova\" test${if (plain) " with the plain phone mic" else ""}: heard it ${count.heard} times in a minute" +
+                (recording?.let { " (everything the mic heard: $it)" } ?: ""),
+        )
+        if (plain) usePlainPhoneMic(false) // back to the usual mic
         if (!_running.value) return
         val times = if (count.heard == 1) "once" else "${count.heard} times"
         scope.launch {
@@ -1284,8 +1311,8 @@ class NovaService : Service() {
     }
 
     private fun runTest(test: Test, number: String?) {
-        if (test == Test.WAKE_COUNT) {
-            startWakeCount()
+        if (test == Test.WAKE_COUNT || test == Test.WAKE_COUNT_PLAIN) {
+            startWakeCount(plainMic = test == Test.WAKE_COUNT_PLAIN)
             return
         }
         if (testJob?.isActive == true) {
@@ -1460,6 +1487,24 @@ class NovaService : Service() {
     }
 
     /**
+     * Keeps the last 10 s the "Hey Nova" mic heard as files/wake-manual-HHmmss.wav (the last 5), when you
+     * started Nova by hand. On 28 Nov the user's missed tries never reached the saved misses (only loud
+     * speech is saved, and other people's talk was louder), but the moment you give up and press the button
+     * is right after them.
+     */
+    private fun keepManualStartClip() {
+        runCatching {
+            val last = java.io.File(filesDir, "wake-last.wav")
+            if (!last.exists() || System.currentTimeMillis() - last.lastModified() > 5_000) return
+            val name = "wake-manual-" + java.text.SimpleDateFormat("HHmmss", java.util.Locale.US).format(java.util.Date()) + ".wav"
+            last.copyTo(java.io.File(filesDir, name), overwrite = true)
+            filesDir.listFiles { f -> f.name.startsWith("wake-manual-") }.orEmpty()
+                .sortedByDescending { it.lastModified() }.drop(5).forEach { it.delete() }
+            EventLog.add("WAKE", "Started by hand: kept the last 10 s the mic heard as $name, in case \"Hey Nova\" was missed")
+        }
+    }
+
+    /**
      * Starts a conversation with Nova: after "Hey Nova" ([wakePhrase]), the headset button, or the
      * Talk to Nova button.
      */
@@ -1472,7 +1517,11 @@ class NovaService : Service() {
         wakeJob?.cancel()
         testJob = scope.launch {
             _talking.value = true
+            val wasListening = wakeListener?.isListening == true
             withContext(Dispatchers.IO) { wakeListener?.stop() } // free the mic for the conversation
+            // Started by hand (button, notification, app) while "Hey Nova" was listening: often right after
+            // she missed it, so keep what the mic heard just before (stopping saved it as wake-last.wav).
+            if (wakePhrase == null && intro == null && wasListening) keepManualStartClip()
             wakeOnHeadset = false // an open headset mic link now belongs to the conversation, which closes it
             try {
                 conversationTurn(wakePhrase, intro)
