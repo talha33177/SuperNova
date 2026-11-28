@@ -1,84 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  SuperNova's icon: a star bursting into a nova (a four-pointed star with a smaller one behind it),
-  with a glow and an orbit ring in the app's cyan, violet and pink. Everything stays inside the
-  adaptive icon's safe circle (radius 33 around the centre).
+  SuperNova's mark: a gauge ring, open at the bottom like a rev counter, in amber, with a warm-white hub.
+  The same mark is drawn in the app (NovaMark). It stays well inside the adaptive icon's safe circle
+  (radius 33 around the centre).
 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-
-    <!-- Glow -->
-    <path android:pathData="M54,54m-31,0a31,31 0 1,1 62,0a31,31 0 1,1 -62,0">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:type="radial"
-                android:centerX="54"
-                android:centerY="54"
-                android:gradientRadius="31">
-                <item android:offset="0" android:color="#CC8B7CFF" />
-                <item android:offset="0.5" android:color="#558B7CFF" />
-                <item android:offset="1" android:color="#008B7CFF" />
-            </gradient>
-        </aapt:attr>
-    </path>
-
-    <!-- Orbit ring, tilted -->
-    <group android:rotation="-22" android:pivotX="54" android:pivotY="54">
-        <path
-            android:strokeWidth="2.2"
-            android:fillColor="#00000000"
-            android:pathData="M22,54a32,10.5 0 1,0 64,0a32,10.5 0 1,0 -64,0">
-            <aapt:attr name="android:strokeColor">
-                <gradient
-                    android:type="linear"
-                    android:startX="22"
-                    android:startY="54"
-                    android:endX="86"
-                    android:endY="54">
-                    <item android:offset="0" android:color="#FF4FD1FF" />
-                    <item android:offset="0.5" android:color="#668B7CFF" />
-                    <item android:offset="1" android:color="#FFFF7AC6" />
-                </gradient>
-            </aapt:attr>
-        </path>
-    </group>
-
-    <!-- Smaller diagonal burst behind -->
-    <group android:rotation="45" android:pivotX="54" android:pivotY="54">
-        <path android:pathData="M54,33Q56.4,51.6 75,54Q56.4,56.4 54,75Q51.6,56.4 33,54Q51.6,51.6 54,33Z">
-            <aapt:attr name="android:fillColor">
-                <gradient
-                    android:type="radial"
-                    android:centerX="54"
-                    android:centerY="54"
-                    android:gradientRadius="21">
-                    <item android:offset="0" android:color="#FFFFFFFF" />
-                    <item android:offset="1" android:color="#CCFF7AC6" />
-                </gradient>
-            </aapt:attr>
-        </path>
-    </group>
-
-    <!-- Main nova star -->
-    <path android:pathData="M54,25Q57.2,50.8 83,54Q57.2,57.2 54,83Q50.8,57.2 25,54Q50.8,50.8 54,25Z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:type="radial"
-                android:centerX="54"
-                android:centerY="54"
-                android:gradientRadius="29">
-                <item android:offset="0" android:color="#FFFFFFFF" />
-                <item android:offset="0.35" android:color="#FFD7F2FF" />
-                <item android:offset="0.7" android:color="#FF4FD1FF" />
-                <item android:offset="1" android:color="#FF8B7CFF" />
-            </gradient>
-        </aapt:attr>
-    </path>
-
-    <!-- Bright core -->
-    <path android:fillColor="#FFFFFFFF" android:pathData="M54,54m-3.2,0a3.2,3.2 0 1,1 6.4,0a3.2,3.2 0 1,1 -6.4,0" />
+    <path
+        android:pathData="M40.565,67.435 A19,19 0 1,1 67.435,67.435"
+        android:strokeColor="#FFFFB547"
+        android:strokeWidth="7"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+    <path
+        android:fillColor="#FFF3F1EC"
+        android:pathData="M54,48.3 a5.7,5.7 0 1,1 0,11.4 a5.7,5.7 0 1,1 0,-11.4 z" />
 </vector>

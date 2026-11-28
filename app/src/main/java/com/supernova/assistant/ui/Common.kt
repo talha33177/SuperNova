@@ -13,6 +13,8 @@ data class SetupStatus(
     val headsetWake: Boolean,
     val keepHeadsetDuringMusic: Boolean,
     val sleepWithoutHeadset: Boolean,
+    /** The Bluetooth headsets connected now, by name ("R-01"). */
+    val headsets: List<String>,
     /** Voices Nova can use, and the one she uses now. */
     val voices: List<VoiceChoice>,
     val voiceName: String?,
@@ -42,7 +44,8 @@ data class SetupStatus(
     val essentialsDone: Boolean get() = missingPermissions.isEmpty() && notificationAccess && batteryUnrestricted
 }
 
-data class VoiceChoice(val name: String, val label: String)
+/** A phone voice: its Google name, how Settings shows it, and whether it's one of the most natural ones. */
+data class VoiceChoice(val name: String, val label: String, val natural: Boolean = false)
 
 /** What the screens can ask the app to do. */
 class NovaActions(

@@ -1,215 +1,303 @@
 package com.supernova.assistant.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.supernova.assistant.core.NovaService
+import com.supernova.assistant.R
+import com.supernova.assistant.core.ChatLine
+import com.supernova.assistant.core.NovaSettings
 
-/** The main screen: Nova's orb and status, anything left to set up, ideas to try, and the recent conversation. */
+/**
+ * The main screen: whether Nova is on, the one thing to do next (talk to her, or turn her on), anything
+ * still to set up, the state of your ride setup, the latest conversation, and things to try saying.
+ */
 @Composable
-fun HomeScreen(status: SetupStatus, actions: NovaActions, onOpenSettings: () -> Unit, onOpenChat: () -> Unit) {
-    val running by NovaService.running.collectAsState()
-    val talking by NovaService.talking.collectAsState()
-    val chat by NovaService.chat.collectAsState()
-
-    Scaffold(containerColor = MaterialTheme.colorScheme.background) { padding ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(padding),
-            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            item {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        GradientTitle("SuperNova")
-                        Text(
-                            "Your hands-free riding assistant",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    FilledTonalButton(onClick = onOpenChat, shape = CircleShape) { Text("💬  Chat") }
-                    Box(Modifier.size(8.dp))
-                    FilledTonalButton(onClick = onOpenSettings, shape = CircleShape) { Text("⚙") }
-                }
-            }
-            item { Hero(running, talking, status, actions) }
-            item { StatusChips(running, status) }
-            if (!status.essentialsDone) item { SetupCard(status, actions) }
-            if (status.aiKeys.filterKeys { it != "TomTom" }.values.none { it }) item { AiTipCard(onOpenSettings) }
-            if (chat.isEmpty()) {
-                item { TrySaying(status) }
-            } else {
-                item {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
-                        Text(
-                            "Recent conversation",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(onClick = onOpenChat) { Text("Open chat ›") }
-                    }
-                }
-                // The newest few, newest first; the chat has the whole conversation.
-                items(chat.takeLast(RECENT_LINES).asReversed()) { line -> if (line.note) NoteLine(line) else ChatBubble(line) }
-                item { TrySaying(status) }
-            }
-        }
-    }
-}
-
-@Composable
-private fun Hero(running: Boolean, talking: Boolean, status: SetupStatus, actions: NovaActions) {
+fun HomeScreen(
+    status: SetupStatus,
+    running: Boolean,
+    talking: Boolean,
+    chat: List<ChatLine>,
+    actions: NovaActions,
+    onOpenSettings: (SettingsPage?) -> Unit,
+    onOpenChat: () -> Unit,
+) {
     val state = when {
-        talking -> OrbState.LISTENING
-        running -> OrbState.ON
-        else -> OrbState.OFF
+        talking -> NovaState.LISTENING
+        running -> NovaState.ON
+        else -> NovaState.OFF
     }
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-    ) {
-        NovaOrb(state, onClick = { if (running) actions.talk() else actions.startNova() })
-        val (title, detail) = when (state) {
-            OrbState.LISTENING -> "I'm listening…" to "Go ahead and talk."
-            OrbState.ON -> "Nova is on" to buildString {
-                append(if (status.wakeWord) "Say \"Hey Nova\"" else "Tap the orb")
-                if (status.redialCatcher) append(", or press your headset button twice")
-                append(". Works with the phone locked.")
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().statusBarsPadding().heightIn(min = 64.dp).padding(start = 20.dp, end = 8.dp),
+            ) {
+                NovaMark(state, 20.dp)
+                Spacer(Modifier.width(10.dp))
+                Text("SUPERNOVA", style = MaterialTheme.typography.titleSmall.copy(letterSpacing = MaterialTheme.typography.labelMedium.letterSpacing * 1.6f), modifier = Modifier.weight(1f))
+                IconButton(onClick = onOpenChat) { NovaIcon(R.drawable.ic_chat_bubble, contentDescription = "Chat") }
+                IconButton(onClick = { onOpenSettings(null) }) { NovaIcon(R.drawable.ic_settings, contentDescription = "Settings") }
             }
-            OrbState.OFF -> "Nova is resting" to "Turn her on to talk hands-free, even with the phone locked."
+        },
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding() + 28.dp),
+        ) {
+            item { Hero(state, status, actions, Modifier.padding(horizontal = 20.dp)) }
+            if (!status.essentialsDone) item { FinishSetup(status, actions, Modifier.padding(horizontal = 20.dp)) }
+            item { RideSetup(status, onOpenSettings, Modifier.padding(horizontal = 20.dp)) }
+            if (chat.isNotEmpty()) item { Recent(chat, onOpenChat, Modifier.padding(horizontal = 20.dp)) }
+            item { TrySaying(status) }
         }
-        Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun Hero(state: NovaState, status: SetupStatus, actions: NovaActions, modifier: Modifier) {
+    val scheme = MaterialTheme.colorScheme
+    val label: String
+    val headline: String
+    val detail: String
+    when (state) {
+        NovaState.LISTENING -> {
+            label = "Listening"
+            headline = "Go ahead,\nI'm listening"
+            detail = "Talk naturally. Say “bye” when you're done."
+        }
+        NovaState.ON -> {
+            label = "Nova is on"
+            headline = if (status.wakeWord) "Say\n“Hey Nova”" else "Ready when\nyou are"
+            detail = when {
+                status.wakeWord && status.redialCatcher -> "Or press your headset button twice. It works with the phone locked."
+                status.wakeWord -> "It works with the phone locked, through your headset or the phone."
+                status.redialCatcher -> "Tap Talk to Nova, or press your headset button twice."
+                else -> "Tap Talk to Nova to start."
+            }
+        }
+        NovaState.OFF -> {
+            label = "Nova is off"
+            headline = "Nova is\nresting"
+            detail = "Turn her on to talk hands-free, even with the phone locked in your pocket."
+        }
+    }
+    Column(modifier.fillMaxWidth().padding(top = 20.dp, bottom = 8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Dot(if (state == NovaState.OFF) scheme.outline else scheme.primary)
+            Spacer(Modifier.width(8.dp))
+            Text(label.uppercase(), style = MaterialTheme.typography.labelMedium, color = if (state == NovaState.OFF) scheme.faint else scheme.primary)
+        }
+        Gap(14.dp)
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(headline, style = MaterialTheme.typography.displayMedium, modifier = Modifier.weight(1f))
+            NovaMark(state, 84.dp, Modifier.padding(bottom = 6.dp))
+        }
+        Gap(14.dp)
+        Text(detail, style = MaterialTheme.typography.bodyLarge, color = scheme.onSurfaceVariant)
+        Gap(26.dp)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (state == NovaState.OFF) {
+                PrimaryButton("Turn Nova on", actions.startNova, Modifier.weight(1f), icon = R.drawable.ic_power_settings_new)
+            } else {
+                PrimaryButton(
+                    if (state == NovaState.LISTENING) "Listening…" else "Talk to Nova",
+                    actions.talk,
+                    Modifier.weight(1f),
+                    enabled = state != NovaState.LISTENING,
+                    icon = R.drawable.ic_mic,
+                )
+                Spacer(Modifier.width(10.dp))
+                RingIconButton(R.drawable.ic_power_settings_new, "Turn Nova off", actions.stopNova)
+            }
+        }
+    }
+}
+
+/** What Nova can't work properly without, each with the button that fixes it. */
+@Composable
+private fun FinishSetup(status: SetupStatus, actions: NovaActions, modifier: Modifier) {
+    Column(modifier) {
+        SectionLabel("Finish setting up", color = MaterialTheme.colorScheme.error)
+        GroupOf(
+            buildList<@Composable () -> Unit> {
+                if (status.missingPermissions.isNotEmpty()) add {
+                    ListRow(
+                        "Allow access",
+                        icon = R.drawable.ic_verified_user,
+                        summary = status.missingPermissions.joinToString(),
+                    ) { SecondaryButton("Allow", actions.requestPermissions, compact = true) }
+                }
+                if (!status.notificationAccess) add {
+                    ListRow("Notification access", icon = R.drawable.ic_notifications, summary = "To control music and read messages") {
+                        SecondaryButton("Open", actions.openNotificationAccess, compact = true)
+                    }
+                }
+                if (!status.batteryUnrestricted) add {
+                    ListRow("Unrestricted battery", icon = R.drawable.ic_battery_full, summary = "So Android never stops Nova") {
+                        SecondaryButton("Open", actions.openBatterySettings, compact = true)
+                    }
+                }
+            },
+        )
+    }
+}
+
+/** The headset, "Hey Nova", the AI and the emergency contacts at a glance; each opens its settings. */
+@Composable
+private fun RideSetup(status: SetupStatus, onOpenSettings: (SettingsPage?) -> Unit, modifier: Modifier) {
+    val scheme = MaterialTheme.colorScheme
+    val headset = status.headsets.firstOrNull()
+    val ai = NovaSettings.AI_SERVICES.filter { status.aiKeys[it] == true }
+    Column(modifier) {
+        SectionLabel("Ride setup")
+        GroupOf(
+            listOf<@Composable () -> Unit>(
+                {
+                    ListRow(
+                        "Headset",
+                        icon = R.drawable.ic_sports_motorsports,
+                        summary = headset?.let { "$it connected" } ?: "Not connected",
+                        summaryColor = if (headset != null) scheme.good else scheme.onSurfaceVariant,
+                        onClick = { onOpenSettings(SettingsPage.LISTENING) },
+                    ) { Chevron() }
+                },
+                {
+                    ListRow(
+                        "“Hey Nova”",
+                        icon = R.drawable.ic_mic,
+                        summary = when {
+                            !status.wakeWord -> "Off"
+                            status.headsetWake -> "On · headset mic when connected"
+                            else -> "On · through the phone's mic"
+                        },
+                        onClick = { onOpenSettings(SettingsPage.LISTENING) },
+                    ) { Chevron() }
+                },
+                {
+                    ListRow(
+                        "AI answers",
+                        icon = R.drawable.ic_bolt,
+                        summary = when {
+                            ai.isEmpty() -> "No key yet · add a free one"
+                            status.liveVoice && "Gemini" in ai -> "Live voice · " + ai.joinToString()
+                            else -> ai.joinToString()
+                        },
+                        summaryColor = if (ai.isEmpty()) scheme.error else scheme.onSurfaceVariant,
+                        onClick = { onOpenSettings(SettingsPage.AI) },
+                    ) { Chevron() }
+                },
+                {
+                    ListRow(
+                        "Emergency contacts",
+                        icon = R.drawable.ic_sos,
+                        summary = status.emergencyContacts.joinToString().ifEmpty { "None yet" },
+                        summaryColor = if (status.emergencyContacts.isEmpty()) scheme.error else scheme.onSurfaceVariant,
+                        onClick = { onOpenSettings(SettingsPage.EMERGENCY) },
+                    ) { Chevron() }
+                },
+            ),
+        )
+    }
+}
+
+/** The last few lines of the conversation, spoken or typed. */
+@Composable
+private fun Recent(chat: List<ChatLine>, onOpenChat: () -> Unit, modifier: Modifier) {
+    Column(modifier) {
+        SectionLabel("Recent") {
+            TextButton(onClick = onOpenChat) { Text("Open chat", style = MaterialTheme.typography.titleSmall) }
+        }
+        Group(Modifier.clickable(onClick = onOpenChat)) {
+            chat.takeLast(RECENT_LINES).forEachIndexed { i, line ->
+                if (i > 0) GroupDivider(inset = 16.dp)
+                TranscriptRow(line)
+            }
+        }
+    }
+}
+
+/** One line of a conversation as a transcript: who, what, when. */
+@Composable
+internal fun TranscriptRow(line: ChatLine) {
+    val scheme = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp)) {
         Text(
-            detail,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.widthIn(max = 320.dp),
+            when {
+                line.note -> "NOTE"
+                line.fromNova -> "NOVA"
+                else -> "YOU"
+            },
+            style = MaterialTheme.typography.labelMedium,
+            color = if (line.fromNova && !line.note) scheme.primary else scheme.faint,
+            modifier = Modifier.width(54.dp).padding(top = 3.dp),
         )
-        Box(Modifier.size(4.dp))
-        if (running) {
-            GlowButton(if (talking) "Listening…" else "Talk to Nova", enabled = !talking, onClick = actions.talk)
-            TextButton(onClick = actions.stopNova) { Text("Turn Nova off", color = MaterialTheme.colorScheme.onSurfaceVariant) }
-        } else {
-            GlowButton("Turn Nova on", onClick = actions.startNova)
-        }
+        Text(line.shownText, style = MaterialTheme.typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        Spacer(Modifier.width(10.dp))
+        Text(line.time, style = MaterialTheme.typography.labelSmall, color = scheme.faint, modifier = Modifier.padding(top = 3.dp))
     }
 }
 
-@Composable
-private fun StatusChips(running: Boolean, status: SetupStatus) {
-    val aiReady = status.aiKeys.filterKeys { it != "TomTom" }.values.any { it }
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-    ) {
-        StatusChip(if (status.wakeWord) "🎙 Hey Nova" else "🎙 Voice wake off", running && status.wakeWord)
-        StatusChip(if (aiReady) "🧠 AI ready" else "🧠 No AI key", aiReady)
-        StatusChip(if (status.redialCatcher) "🎧 Headset button" else "🎧 Button off", status.redialCatcher)
-        StatusChip(
-            if (status.emergencyContacts.isEmpty()) "🆘 No SOS contact" else "🆘 ${status.emergencyContacts.size} SOS",
-            status.emergencyContacts.isNotEmpty(),
-        )
-        if (status.aiKeys["TomTom"] == true) StatusChip("🚦 Traffic", true)
-        if (status.memoryFacts.isNotEmpty()) StatusChip("💜 Knows you", true)
-    }
-}
-
-@Composable
-private fun SetupCard(status: SetupStatus, actions: NovaActions) {
-    Section("Finish setting up", icon = "✨") {
-        if (status.missingPermissions.isNotEmpty()) {
-            StatusLine(false, "Allow: ${status.missingPermissions.joinToString()}")
-            WideButton("Grant permissions", primary = true, onClick = actions.requestPermissions)
-        }
-        if (!status.notificationAccess) {
-            StatusLine(false, "Notification access, for music and messages")
-            WideButton("Open notification access", onClick = actions.openNotificationAccess)
-        }
-        if (!status.batteryUnrestricted) {
-            StatusLine(false, "Unrestricted battery, so Android doesn't stop Nova")
-            WideButton("Allow unrestricted battery", onClick = actions.openBatterySettings)
-        }
-    }
-}
-
-@Composable
-private fun AiTipCard(onOpenSettings: () -> Unit) {
-    Section("Let Nova answer anything", icon = "🧠") {
-        Hint(
-            "Add a free AI key and Nova can answer questions like \"how do I fix a flat tyre?\". " +
-                "Without one she still calls, plays music, reads messages and more.",
-        )
-        WideButton("Add a free AI key", onClick = onOpenSettings)
-    }
-}
-
-/** Example things to say, so it's easy to discover what Nova can do. */
+/** Things to say, so it's easy to find out what Nova can do. */
 @Composable
 private fun TrySaying(status: SetupStatus) {
     val ideas = listOf(
-        "📞" to "Call Ammu",
-        "🎵" to "Play some music",
-        "💬" to "Read my messages",
-        "🌦" to "What's the weather?",
-        "⏰" to "Remind me at 6 to buy fuel",
-        "🧭" to "Take me home",
-        "🚦" to "How's the traffic to the office?",
-        "📝" to "Take a note, parked on level 3",
-        "💜" to if (status.memoryFacts.isEmpty()) "My name is …" else "What do you know about me?",
-        "🆘" to "Emergency",
+        "Call Ammu",
+        "What's on today?",
+        "Read my messages",
+        "Take me home",
+        "Play some music",
+        "Remind me at 6 to buy fuel",
+        "How's the traffic to the office?",
+        if (status.memoryFacts.isEmpty()) "My name is …" else "What do you know about me?",
     )
-    Section("Try saying", icon = "💡", collapsible = true, startOpen = true) {
-        ideas.chunked(2).forEach { pair ->
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                pair.forEach { (emoji, phrase) ->
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text(
-                            "$emoji  \"$phrase\"",
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-                        )
-                    }
-                }
-                if (pair.size == 1) Box(Modifier.weight(1f))
-            }
+    Column {
+        SectionLabel("Try saying", Modifier.padding(horizontal = 20.dp))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp),
+        ) {
+            ideas.forEach { QuotePill(it) }
         }
     }
 }
 
+/** Rows on one panel with hairlines between them. */
+@Composable
+fun GroupOf(rows: List<@Composable () -> Unit>, inset: androidx.compose.ui.unit.Dp = ICON_INSET) {
+    Group {
+        rows.forEachIndexed { i, row ->
+            if (i > 0) GroupDivider(inset)
+            row()
+        }
+    }
+}
+
+/** What a chat line says, without the emoji older versions put in front of notes. */
+internal val ChatLine.shownText: String
+    get() = text.removePrefix("💜 ").removePrefix("🗑 ")
+
 /** How many of the latest conversation lines the home screen shows. */
-private const val RECENT_LINES = 4
+private const val RECENT_LINES = 3

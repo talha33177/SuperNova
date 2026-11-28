@@ -121,6 +121,9 @@ class NovaService : Service() {
         VOICE_CALL("Voice through the call audio"),
         CALL("Phone call"),
         TAKE_BUTTONS("Send button presses to this app", countdown = false),
+
+        /** For a minute, each "Hey Nova" is counted (with a beep) instead of answered: say it 10 times. */
+        WAKE_COUNT("\"Hey Nova\" test", countdown = false),
     }
 
     companion object {
@@ -138,6 +141,8 @@ class NovaService : Service() {
         private const val CHANNEL_ID = "ride_mode"
         private const val NOTIFICATION_ID = 1
         private const val COUNTDOWN_MS = 10_000L
+        private const val WAKE_COUNT_MS = 60_000L // the "Hey Nova" test lasts a minute…
+        private const val WAKE_COUNT_TRIES = 10 // …or until it has heard this many
         private const val MAX_ROUNDS = 6
         private const val WAKE_CHECK_MS = 30_000L // how often Nova checks that "Hey Nova" really listens
         private const val RIDE_WATCH_MS = 5 * 60_000L // heads-ups: the battery is checked this often
@@ -513,8 +518,8 @@ class NovaService : Service() {
     /** Shows in the chat what Nova just saved to or removed from her memory, so you can check it. */
     private fun noteMemoryChanges(before: List<String>) {
         val after = assistant.memory.facts()
-        (after - before.toSet()).forEach { addChat(fromNova = true, "💜 Remembered: $it", note = true) }
-        (before - after.toSet()).forEach { addChat(fromNova = true, "🗑 Forgot: $it", note = true) }
+        (after - before.toSet()).forEach { addChat(fromNova = true, "Remembered: $it", note = true) }
+        (before - after.toSet()).forEach { addChat(fromNova = true, "Forgot: $it", note = true) }
     }
 
     override fun onDestroy() {
@@ -1018,6 +1023,8 @@ class NovaService : Service() {
         mainHandler.removeCallbacks(musicChanged)
         mainHandler.removeCallbacks(wakeCheck)
         mainHandler.removeCallbacks(rideWatch)
+        mainHandler.removeCallbacks(wakeCountOver)
+        wakeCount = null
         rideRecorder.stop()
         wakeStatus = null
         lastWakeWhy = null
@@ -1142,7 +1149,69 @@ class NovaService : Service() {
 
     // ---- Tests ----
 
+    /** The "Hey Nova" test in progress: how many times she heard it so far. */
+    private var wakeCount: WakeCount? = null
+
+    private class WakeCount {
+        var heard = 0
+    }
+
+    private val wakeCountOver = Runnable { finishWakeCount() }
+
+    /**
+     * The "Hey Nova" test: for a minute (or 10 hits), each "Hey Nova" is counted with a short beep and Nova
+     * goes straight back to listening, so you can say it 10 times and hear how many she caught. Missed tries
+     * are saved as wake-miss-*.wav as always, for tuning on the PC. Her instructions avoid the wake phrase,
+     * so her own voice can't set it off.
+     */
+    private fun startWakeCount() {
+        if (!NovaSettings.wakeWord(this)) {
+            EventLog.add("TEST", "Turn on \"Hey Nova\" in Settings first")
+            return
+        }
+        if (wakeCount != null || testJob?.isActive == true) {
+            EventLog.add("TEST", "Wait: a test or conversation is still running")
+            return
+        }
+        wakeCount = WakeCount()
+        mainHandler.postDelayed(wakeCountOver, WAKE_COUNT_MS)
+        EventLog.add("TEST", "\"Hey Nova\" test: say it $WAKE_COUNT_TRIES times in the next minute, a few seconds apart")
+        scope.launch {
+            withAudioFocus(callAudio = wakeOnHeadset) {
+                say("Ready for the test. Call me ten times, a few seconds apart. I'll beep each time I hear you.", viaCallAudio = wakeOnHeadset)
+            }
+        }
+        updateWakeListening()
+    }
+
+    /** Counts one "Hey Nova" during the test. Returns false when no test is running. */
+    private fun countWake(): Boolean {
+        val count = wakeCount ?: return false
+        count.heard++
+        EventLog.add("TEST", "\"Hey Nova\" test: heard ${count.heard}")
+        Beeper.beep(ToneGenerator.TONE_PROP_ACK, 150, if (wakeOnHeadset) AudioManager.STREAM_VOICE_CALL else AudioManager.STREAM_MUSIC)
+        updateWakeListening() // straight back to listening for the next one
+        if (count.heard >= WAKE_COUNT_TRIES) finishWakeCount()
+        return true
+    }
+
+    private fun finishWakeCount() {
+        val count = wakeCount ?: return
+        wakeCount = null
+        mainHandler.removeCallbacks(wakeCountOver)
+        EventLog.add("TEST", "\"Hey Nova\" test: heard it ${count.heard} times in a minute (missed tries are saved as wake-miss-*.wav)")
+        if (!_running.value) return
+        val times = if (count.heard == 1) "once" else "${count.heard} times"
+        scope.launch {
+            withAudioFocus(callAudio = wakeOnHeadset) { say("Test done. I heard you $times.", viaCallAudio = wakeOnHeadset) }
+        }
+    }
+
     private fun runTest(test: Test, number: String?) {
+        if (test == Test.WAKE_COUNT) {
+            startWakeCount()
+            return
+        }
         if (testJob?.isActive == true) {
             EventLog.add("TEST", "Wait: another test is still running")
             return
@@ -1319,6 +1388,7 @@ class NovaService : Service() {
      * Talk to Nova button.
      */
     private fun greet(wakePhrase: String? = null, intro: String? = null) {
+        if (wakePhrase != null && countWake()) return // the "Hey Nova" test counts it instead of answering
         if (testJob?.isActive == true) {
             if (wakePhrase != null) updateWakeListening()
             return

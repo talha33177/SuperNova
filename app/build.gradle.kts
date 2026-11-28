@@ -40,6 +40,14 @@ android {
     buildFeatures {
         compose = true
     }
+
+    // Screenshot tests render the screens on the PC (Robolectric), with the app's real resources.
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+            all { it.systemProperty("roborazzi.test.record", "true") }
+        }
+    }
 }
 
 dependencies {
@@ -54,4 +62,10 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.okhttp) // Gemini Live (WebSocket)
     implementation(libs.kotlinx.serialization.json)
+
+    // Screenshots of the screens, made on the PC: ./gradlew :app:testDebugUnitTest (see ScreenshotTest).
+    testImplementation(libs.junit)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.roborazzi)
+    testImplementation(libs.androidx.test.core)
 }

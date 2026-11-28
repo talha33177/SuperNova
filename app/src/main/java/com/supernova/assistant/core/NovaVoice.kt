@@ -72,7 +72,7 @@ object NovaVoice {
         EventLog.add("VOICE", "Voice: ${voice?.name ?: "the phone's default"}, ${style.first.lowercase()}")
     }
 
-    /** "US English, voice TPF ⭐" */
+    /** "US English, voice TPF" */
     fun label(voice: Voice): String {
         val region = when (voice.locale.country) {
             "US" -> "US"
@@ -83,9 +83,11 @@ object NovaVoice {
             else -> voice.locale.displayCountry
         }
         val code = voice.name.substringAfter("-x-", voice.name).substringBefore("-").uppercase()
-        val star = if (voice.name in favourites) " ⭐" else ""
-        return "$region English, voice $code$star"
+        return "$region English, voice $code"
     }
+
+    /** One of the most natural-sounding voices (Settings says so under its name). */
+    fun natural(voice: Voice): Boolean = voice.name in favourites
 
     const val SAMPLE = "Hi! SuperNova is here."
 }

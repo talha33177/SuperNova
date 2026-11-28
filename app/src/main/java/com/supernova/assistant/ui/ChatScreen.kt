@@ -1,58 +1,53 @@
 package com.supernova.assistant.ui
 
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.supernova.assistant.R
 import com.supernova.assistant.core.ChatLine
-import com.supernova.assistant.core.NovaService
 
 /**
- * Chat with Nova by typing: the same Nova, brain and memory as when you talk to her. Telling her
- * things here ("my office ends at 6:30 now") updates her memory, and each change shows as a note.
- * Spoken conversations show here too (marked 🎙), so it's the whole history.
+ * Chat with Nova by typing: the same Nova, brain and memory as when you talk to her. Telling her things
+ * here ("my office ends at 6:30 now") updates her memory, and each change shows as a note. Spoken
+ * conversations show here too (with a small mic), so it's the whole history.
  */
 @Composable
-fun ChatScreen(actions: NovaActions, onBack: () -> Unit) {
-    val lines by NovaService.chat.collectAsState()
-    val thinking by NovaService.thinking.collectAsState()
+fun ChatScreen(lines: List<ChatLine>, thinking: Boolean, actions: NovaActions, onBack: () -> Unit) {
     var draft by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
     // The list is upside down (newest at the bottom), so item 0 is the newest line: keep it in view.
@@ -66,42 +61,37 @@ fun ChatScreen(actions: NovaActions, onBack: () -> Unit) {
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
-        topBar = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp),
-            ) {
-                FilledTonalButton(onClick = onBack, shape = CircleShape) { Text("‹") }
-                Box(Modifier.size(12.dp))
-                Column {
-                    GradientTitle("Chat with Nova")
-                    Text(
-                        "Same Nova, same memory. Tell her things to remember.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        },
+        topBar = { TopBar("Chat with Nova", onBack = onBack, subtitle = "Same Nova, same memory as by voice") },
         bottomBar = {
-            Surface(tonalElevation = 3.dp) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(horizontal = 12.dp, vertical = 8.dp),
-                ) {
-                    OutlinedTextField(
-                        value = draft,
-                        onValueChange = { draft = it },
-                        placeholder = { Text("Message Nova…") },
-                        maxLines = 4,
-                        shape = RoundedCornerShape(22.dp),
-                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Send),
-                        keyboardActions = KeyboardActions(onSend = { send() }),
-                        modifier = Modifier.weight(1f),
-                    )
-                    Box(Modifier.size(8.dp))
-                    Button(onClick = ::send, enabled = draft.isNotBlank() && !thinking, shape = CircleShape) { Text("➤") }
-                }
+            Row(
+                verticalAlignment = Alignment.Bottom,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.background)
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 12.dp),
+            ) {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    placeholder = { Text("Message Nova") },
+                    maxLines = 4,
+                    shape = RoundedCornerShape(26.dp),
+                    colors = novaTextFieldColors(),
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { send() }),
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(10.dp))
+                RingIconButton(
+                    R.drawable.ic_send,
+                    contentDescription = "Send",
+                    onClick = ::send,
+                    filled = true,
+                    enabled = draft.isNotBlank() && !thinking,
+                    modifier = Modifier.padding(bottom = 2.dp),
+                )
             }
         },
     ) { padding ->
@@ -109,100 +99,103 @@ fun ChatScreen(actions: NovaActions, onBack: () -> Unit) {
             state = listState,
             reverseLayout = true,
             modifier = Modifier.fillMaxSize().padding(padding),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (thinking) item { TypingBubble() }
+            if (thinking) item { Typing() }
             items(lines.asReversed()) { line -> if (line.note) NoteLine(line) else ChatBubble(line) }
             if (lines.isEmpty()) item { ChatIdeas(onPick = { draft = it }) }
         }
     }
 }
 
-/** Things to type, so it's clear what the chat is for. Tapping one puts it in the box to finish. */
+/** What to type, so it's clear what the chat is for. Tapping one puts it in the box to finish. */
 @Composable
 private fun ChatIdeas(onPick: (String) -> Unit) {
-    Section("Tell Nova about you", icon = "💜") {
-        Hint("She remembers what you tell her, by voice or here. Tap an idea to start.")
-        listOf(
-            "My name is ",
-            "Remember that my office is in ",
-            "My office usually ends at 6 PM",
-            "My bike is a Bajaj Pulsar N160",
-            "What do you know about me?",
-            "What did we talk about yesterday?",
-        ).forEach { idea ->
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                modifier = Modifier.fillMaxWidth().clickable { onPick(idea) },
-            ) {
-                Text(
-                    "\"${idea.trim()}${if (idea.endsWith(' ')) " …" else ""}\"",
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                )
+    Column(Modifier.fillMaxWidth().padding(top = 40.dp, bottom = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        NovaMark(NovaState.ON, 44.dp)
+        Gap(16.dp)
+        Text("Tell Nova about you", style = MaterialTheme.typography.titleLarge)
+        Gap(6.dp)
+        Text(
+            "She remembers what you tell her, by voice or here.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+        Gap(20.dp)
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            listOf(
+                "My name is ",
+                "Remember that my office is in ",
+                "My bike is a ",
+                "What do you know about me?",
+                "What did we talk about yesterday?",
+            ).forEach { idea ->
+                QuotePill(idea.trim() + if (idea.endsWith(' ')) " …" else "", onClick = { onPick(idea) })
             }
         }
     }
 }
 
 @Composable
-private fun TypingBubble() {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        NovaOrb(OrbState.LISTENING, size = 28.dp, onClick = {})
-        Box(Modifier.size(6.dp))
-        Text("Nova is typing…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+private fun Typing() {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 4.dp)) {
+        NovaMark(NovaState.LISTENING, 18.dp)
+        Spacer(Modifier.width(8.dp))
+        Text("Nova is thinking…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
-/** "💜 Remembered: My office is in Gulshan": what changed in Nova's memory. */
+/** "Remembered: My office is in Gulshan": what changed in Nova's memory. */
 @Composable
 internal fun NoteLine(line: ChatLine) {
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp)) {
+            NovaIcon(R.drawable.ic_psychology, tint = MaterialTheme.colorScheme.primary, size = 16.dp)
+            Spacer(Modifier.width(6.dp))
             Text(
-                "${line.text}  ·  ${line.time}",
+                "${line.shownText}  ·  ${line.time}",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
             )
         }
     }
 }
 
-/** One line of the conversation: Nova on the left, you on the right. Spoken lines are marked 🎙. */
+/** One line of the conversation: Nova on the left, you on the right; the time under it, and a mic if it was spoken. */
 @Composable
 internal fun ChatBubble(line: ChatLine) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = if (line.fromNova) Arrangement.Start else Arrangement.End,
-        verticalAlignment = Alignment.Bottom,
-    ) {
-        if (line.fromNova) {
-            NovaOrb(OrbState.ON, size = 28.dp, onClick = {})
-            Box(Modifier.size(6.dp))
-        }
-        Surface(
-            color = if (line.fromNova) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.primaryContainer,
-            shape = RoundedCornerShape(
-                topStart = 18.dp,
-                topEnd = 18.dp,
-                bottomStart = if (line.fromNova) 4.dp else 18.dp,
-                bottomEnd = if (line.fromNova) 18.dp else 4.dp,
-            ),
-            modifier = Modifier.widthIn(max = 290.dp),
-        ) {
-            Column(Modifier.padding(horizontal = 14.dp, vertical = 9.dp)) {
-                Text(line.text, style = MaterialTheme.typography.bodyMedium)
-                Text(
-                    listOfNotNull(line.time, "🎙".takeIf { !line.typed }, line.via).joinToString(" · "),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.align(Alignment.End),
+    val scheme = MaterialTheme.colorScheme
+    val mine = !line.fromNova
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
+        Text(
+            line.shownText,
+            style = MaterialTheme.typography.bodyLarge,
+            color = if (mine) scheme.onPrimaryContainer else scheme.onSurface,
+            modifier = Modifier
+                .widthIn(max = 300.dp)
+                .clip(
+                    RoundedCornerShape(
+                        topStart = 20.dp,
+                        topEnd = 20.dp,
+                        bottomStart = if (mine) 20.dp else 6.dp,
+                        bottomEnd = if (mine) 6.dp else 20.dp,
+                    ),
                 )
+                .background(if (mine) scheme.primaryContainer else scheme.surfaceContainerHigh)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+        )
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp, start = 6.dp, end = 6.dp)) {
+            if (!line.typed) {
+                NovaIcon(R.drawable.ic_mic, contentDescription = "Spoken", tint = scheme.faint, size = 13.dp)
+                Spacer(Modifier.width(3.dp))
             }
+            Text(listOfNotNull(line.time, line.via).joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = scheme.faint)
         }
     }
 }

@@ -6,6 +6,9 @@ import android.app.role.RoleManager
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.media.session.PlaybackState
 import android.net.Uri
 import android.os.Build
@@ -17,6 +20,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -36,6 +40,7 @@ import com.supernova.assistant.ui.DiagnosticsScreen
 import com.supernova.assistant.ui.HomeScreen
 import com.supernova.assistant.ui.NovaActions
 import com.supernova.assistant.ui.NovaTheme
+import com.supernova.assistant.ui.SettingsPage
 import com.supernova.assistant.ui.SettingsScreen
 import com.supernova.assistant.ui.SetupStatus
 import com.supernova.assistant.ui.VoiceChoice
@@ -95,6 +100,7 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         previewTts?.shutdown()
         previewTts = null
+        getSystemService(AudioManager::class.java).unregisterAudioDeviceCallback(headsetWatcher)
         super.onDestroy()
     }
 
@@ -254,32 +260,82 @@ class MainActivity : ComponentActivity() {
         setContent {
             val tick = refreshCount.intValue
             val status = remember(tick) { setupStatus() }
+            val running by NovaService.running.collectAsState()
+            val talking by NovaService.talking.collectAsState()
+            val thinking by NovaService.thinking.collectAsState()
+            val chat by NovaService.chat.collectAsState()
             var screen by rememberSaveable { mutableStateOf(Screen.HOME) }
+            var settingsPage by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
+            // A settings page opened straight from the home screen goes back there, not to the list.
+            var pageFromHome by rememberSaveable { mutableStateOf(false) }
+            fun openSettingsPage(page: SettingsPage?) {
+                if (page == null && pageFromHome) {
+                    screen = Screen.HOME
+                    pageFromHome = false
+                }
+                settingsPage = page
+            }
             BackHandler(enabled = screen != Screen.HOME) {
-                if (screen == Screen.CHAT) refresh()
-                screen = if (screen == Screen.DIAGNOSTICS) Screen.SETTINGS else Screen.HOME
+                when {
+                    screen == Screen.SETTINGS && settingsPage != null -> openSettingsPage(null)
+                    screen == Screen.DIAGNOSTICS -> screen = Screen.SETTINGS
+                    else -> {
+                        if (screen == Screen.CHAT) refresh()
+                        screen = Screen.HOME
+                    }
+                }
             }
             NovaTheme {
                 when (screen) {
                     Screen.HOME -> HomeScreen(
                         status,
-                        actions,
-                        onOpenSettings = { screen = Screen.SETTINGS },
+                        running = running,
+                        talking = talking,
+                        chat = chat,
+                        actions = actions,
+                        onOpenSettings = { page ->
+                            settingsPage = page
+                            pageFromHome = page != null
+                            screen = Screen.SETTINGS
+                        },
                         onOpenChat = { screen = Screen.CHAT },
                     )
                     // Back from the chat refreshes the screens, so new memories show in Settings.
-                    Screen.CHAT -> ChatScreen(actions, onBack = { screen = Screen.HOME; refresh() })
+                    Screen.CHAT -> ChatScreen(chat, thinking, actions, onBack = { screen = Screen.HOME; refresh() })
                     Screen.SETTINGS -> SettingsScreen(
                         status,
-                        actions,
+                        chatLines = chat.size,
+                        actions = actions,
+                        page = settingsPage,
+                        onPage = ::openSettingsPage,
                         onBack = { screen = Screen.HOME },
                         onOpenDiagnostics = { screen = Screen.DIAGNOSTICS },
                     )
-                    Screen.DIAGNOSTICS -> DiagnosticsScreen(actions, onBack = { screen = Screen.SETTINGS })
+                    Screen.DIAGNOSTICS -> {
+                        val log by EventLog.entries.collectAsState()
+                        DiagnosticsScreen(running, log, actions, onBack = { screen = Screen.SETTINGS })
+                    }
                 }
             }
         }
+        // The home screen shows whether your headset is connected: keep that current while the app is open.
+        getSystemService(AudioManager::class.java).registerAudioDeviceCallback(headsetWatcher, null)
     }
+
+    private val headsetWatcher = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) = refresh()
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) = refresh()
+    }
+
+    /** The Bluetooth headsets connected now (helmet, earbuds), by name. */
+    private fun connectedHeadsets(): List<String> =
+        getSystemService(AudioManager::class.java).getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            .filter {
+                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                    it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+            }
+            .map { it.productName.toString().trim().ifEmpty { "Headset" } }
+            .distinct()
 
     override fun onResume() {
         super.onResume()
@@ -318,8 +374,9 @@ class MainActivity : ComponentActivity() {
         headsetWake = NovaSettings.headsetWake(this),
         keepHeadsetDuringMusic = NovaSettings.keepHeadsetDuringMusic(this),
         sleepWithoutHeadset = NovaSettings.sleepWithoutHeadset(this),
+        headsets = connectedHeadsets(),
         voices = previewTts?.takeIf { previewReady }?.let { preview ->
-            NovaVoice.choices(preview).map { VoiceChoice(it.name, NovaVoice.label(it)) }
+            NovaVoice.choices(preview).map { VoiceChoice(it.name, NovaVoice.label(it), NovaVoice.natural(it)) }
         }.orEmpty(),
         voiceName = NovaSettings.voiceName(this) ?: previewTts?.takeIf { previewReady }?.let { NovaVoice.best(it)?.name },
         voiceStyle = NovaSettings.voiceStyle(this),
