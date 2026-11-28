@@ -109,6 +109,12 @@ public class SupernovaArt {
         float radiusPx = 200f;
         boolean disk = true; // a dark round window (the app); false: the full square (the launcher icon)
         float stars = 1f;
+        // The launcher icon is drawn to read at 60 dp among bright icons: brighter, bolder threads (less fine
+        // detail), the exploded star glowing at the centre, on deep blue space instead of black.
+        float bright = 1f;
+        float core = 0f;
+        float maxDetail = 4f;
+        float[] space = {0.012f, 0.020f, 0.030f};
     }
 
     /** Premultiplied RGBA at unit-disk position (x, y), y down. */
@@ -117,7 +123,7 @@ public class SupernovaArt {
         float r0 = (float) Math.sqrt(x * x + y * y); // on the disk, for its edge
         float active = clamp(k.energy - 1f, 0f, 1f);
         float awake = clamp(k.energy, 0f, 1f);
-        detail = clamp((float) (Math.log(k.radiusPx / 20f) / Math.log(2)), 0f, 4f);
+        detail = clamp((float) (Math.log(k.radiusPx / 20f) / Math.log(2)), 0f, k.maxDetail);
         float fine = mix(0.55f, 1f, clamp((k.radiusPx - 20f) / 100f, 0f, 1f)); // wider threads when small
 
         // The cloud breathes, and swells with the voice (like Siri's orb), all of it at once.
@@ -178,7 +184,11 @@ public class SupernovaArt {
         float glow = bowl * (0.06f * active + 0.5f * k.level);
         cr += glow * 0.32f; cg += glow * 0.42f; cb += glow * 1.0f;
 
-        float exposure = mix(0.55f, 1.0f, awake) * (1f + 0.2f * active + 0.55f * k.level);
+        // The launcher icon only: the star that exploded, glowing at the centre.
+        float star0 = k.core * (gauss(r, 0.075f) * 1.8f + gauss(r, 0.24f) * 0.3f);
+        cr += star0 * 0.80f; cg += star0 * 0.90f; cb += star0 * 1.0f;
+
+        float exposure = mix(0.55f, 1.0f, awake) * (1f + 0.2f * active + 0.55f * k.level) * k.bright;
         cr *= edge * exposure; cg *= edge * exposure; cb *= edge * exposure;
         cr = 1f - (float) Math.exp(-cr * 1.6f);
         cg = 1f - (float) Math.exp(-cg * 1.6f);
@@ -203,7 +213,7 @@ public class SupernovaArt {
         cr += star; cg += star; cb += star;
 
         // Deep space behind it, with a faint teal haze like the telescope picture.
-        float bgr = 0.012f, bgg = 0.020f, bgb = 0.030f;
+        float bgr = k.space[0], bgg = k.space[1], bgb = k.space[2];
         float teal = smoothstep(-0.1f, 0.5f, 0.56f * noise(x * 1.6f + 20f, y * 1.6f)) * smoothstep(0.35f, 0.95f, r0);
         bgg += teal * 0.040f; bgb += teal * 0.045f;
         if (!k.disk) {
@@ -307,19 +317,49 @@ public class SupernovaArt {
             String[] dirs = {"mipmap-mdpi", "mipmap-hdpi", "mipmap-xhdpi", "mipmap-xxhdpi", "mipmap-xxxhdpi"};
             float[] scale = {1f, 1.5f, 2f, 3f, 4f};
             for (int i = 0; i < dirs.length; i++) {
-                int size = Math.round(108 * scale[i]);
-                Look k = new Look();
-                k.time = 2f; // the moment the app's mark starts from, so icon and app match
-                k.disk = false;
-                k.stars = 0.6f;
-                // The art's circle is 68 dp across inside the 108 dp layer: within the 66–72 dp an adaptive
-                // icon shows, so masks of any shape only trim the faint outer wisps.
-                BufferedImage img = render(size, 34f / 54f, k);
                 File dir = new File(out, dirs[i]);
                 dir.mkdirs();
-                ImageIO.write(img, "png", new File(dir, "ic_launcher_foreground.png"));
+                ImageIO.write(icon(Math.round(108 * scale[i])), "png", new File(dir, "ic_launcher_foreground.png"));
             }
             System.out.println("wrote the launcher icon into " + out);
+        } else if (mode.equals("icon-preview")) {
+            // icon-preview <out dir> <screenshot> <x> <y> <size>: the icon as a launcher shows it (a rounded
+            // square of the middle 72 of its 108 dp), pasted over the screenshot at x, y, size pixels across.
+            BufferedImage shot = ImageIO.read(new File(args[2]));
+            int x0 = Integer.parseInt(args[3]), y0 = Integer.parseInt(args[4]), visible = Integer.parseInt(args[5]);
+            int full = Math.round(visible * 108f / 72f);
+            BufferedImage layer = icon(full);
+            int off = (full - visible) / 2;
+            for (int j = 0; j < visible; j++) {
+                for (int i = 0; i < visible; i++) {
+                    float u = Math.abs((i + 0.5f) / visible * 2f - 1f), v = Math.abs((j + 0.5f) / visible * 2f - 1f);
+                    float d = (float) Math.pow(Math.pow(u, 4.5) + Math.pow(v, 4.5), 1 / 4.5); // a squircle, like One UI's
+                    float a = clamp((1f - d) * visible / 2f + 0.5f, 0f, 1f);
+                    if (a <= 0f) continue;
+                    int src = layer.getRGB(off + i, off + j), dst = shot.getRGB(x0 + i, y0 + j);
+                    int r = Math.round(((src >> 16) & 255) * a + ((dst >> 16) & 255) * (1 - a));
+                    int g = Math.round(((src >> 8) & 255) * a + ((dst >> 8) & 255) * (1 - a));
+                    int b = Math.round((src & 255) * a + (dst & 255) * (1 - a));
+                    shot.setRGB(x0 + i, y0 + j, 0xFF000000 | (r << 16) | (g << 8) | b);
+                }
+            }
+            ImageIO.write(shot, "png", new File(out, "icon-preview.png"));
+            System.out.println("wrote " + new File(out, "icon-preview.png"));
         }
+    }
+
+    /** The launcher icon's 108 dp layer at [size] pixels: deep blue space, a brighter, bolder supernova, its star. */
+    static BufferedImage icon(int size) {
+        Look k = new Look();
+        k.time = 2f; // the moment the app's mark starts from, so icon and app match
+        k.disk = false;
+        k.stars = 0.7f;
+        k.bright = 1.35f;
+        k.core = 1f;
+        k.maxDetail = 2.6f;
+        k.space = new float[] {0.030f, 0.058f, 0.130f};
+        // The supernova is 76 dp across inside the 108 dp layer: a little wider than the 66-72 dp a launcher
+        // shows, so it fills the shape; masks of any shape only trim its faint outer wisps.
+        return render(size, 38f / 54f, k);
     }
 }

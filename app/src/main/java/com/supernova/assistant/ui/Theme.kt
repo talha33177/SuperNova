@@ -55,17 +55,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.supernova.assistant.R
 
-// SuperNova's look: graphite and warm white with one amber accent, like a motorbike's instrument lights at
-// night. No gradients and no emoji: real icons (Material Symbols) and a road-sign typeface (Barlow).
+// SuperNova's look: graphite and warm white with one ice-blue accent, the colour of the hot gas threads in
+// Nova's supernova (it was amber until 28 Nov; the user wanted it to belong to the logo, not gold). No
+// gradients and no emoji: real icons (Material Symbols) and a road-sign typeface (Barlow).
 
-private val Amber = Color(0xFFFFB547)
-private val AmberOnLight = Color(0xFFB35C00) // the same amber, dark enough to read on white
+private val IceBlue = Color(0xFF7CC4FF)
+private val IceBlueOnLight = Color(0xFF1A6AD3) // the same blue, deep enough to read on white
 
 private val NightColors = darkColorScheme(
-    primary = Amber,
-    onPrimary = Color(0xFF1F1405),
-    primaryContainer = Color(0xFF33260F),
-    onPrimaryContainer = Color(0xFFFFD9A3),
+    primary = IceBlue,
+    onPrimary = Color(0xFF00223D),
+    primaryContainer = Color(0xFF14304B),
+    onPrimaryContainer = Color(0xFFCFE6FF),
     secondary = Color(0xFFA6A39C),
     onSecondary = Color(0xFF0E0E10),
     secondaryContainer = Color(0xFF242427),
@@ -94,10 +95,10 @@ private val NightColors = darkColorScheme(
 )
 
 private val DayColors = lightColorScheme(
-    primary = AmberOnLight,
+    primary = IceBlueOnLight,
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFFCEBD2),
-    onPrimaryContainer = Color(0xFF4A2600),
+    primaryContainer = Color(0xFFDCEAFD),
+    onPrimaryContainer = Color(0xFF08305E),
     secondary = Color(0xFF66635D),
     onSecondary = Color.White,
     secondaryContainer = Color(0xFFEDEBE6),
@@ -352,7 +353,7 @@ fun ActionRow(title: String, onClick: () -> Unit, danger: Boolean = false, @Draw
     }
 }
 
-/** The main action on a screen: an amber pill. */
+/** The main action on a screen: a pill in the accent colour. */
 @Composable
 fun PrimaryButton(
     text: String,
@@ -478,7 +479,7 @@ fun QuotePill(text: String, modifier: Modifier = Modifier, onClick: (() -> Unit)
     )
 }
 
-/** A small round light: green for good, amber for on, red for something wrong. */
+/** A small round light: green for good, blue (the accent) for on, red for something wrong. */
 @Composable
 fun Dot(color: Color, size: Dp = 8.dp) {
     Box(Modifier.size(size).clip(CircleShape).background(color))
