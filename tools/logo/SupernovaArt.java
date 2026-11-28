@@ -114,6 +114,8 @@ public class SupernovaArt {
         float bright = 1f;
         float core = 0f;
         float maxDetail = 4f;
+        // Launcher icon: the clouds carry on out to the corners instead of fading to dark (no black frame).
+        float outer = 0f;
         float[] space = {0.012f, 0.020f, 0.030f};
     }
 
@@ -150,7 +152,8 @@ public class SupernovaArt {
         float shell = gauss(r - shellR, 0.16f);
         float rim = gauss(r - shellR - 0.2f, 0.13f);
         float inside = smoothstep(shellR, shellR * 0.1f, r);
-        float edge = smoothstep(0.99f, 0.84f, r0);
+        float edge = k.outer > 0f ? 1f : smoothstep(0.99f, 0.84f, r0);
+        float far = k.outer * smoothstep(0.62f, 1.15f, r);
 
         // Hot gas (X-ray): blue-white threads all round the shell, a coarse body and fine fibres.
         float hot = threads(ux * 2.1f, uy * 2.1f, 5, 3.4f * fine);
@@ -165,14 +168,14 @@ public class SupernovaArt {
         float dustThreads = threads(ux * 1.7f - 11f, uy * 1.7f + 5f, 4, 2.6f * fine);
 
         float cr = 0f, cg = 0f, cb = 0f;
-        float hotAmt = (hot * 1.75f + body * 0.3f) * (shell + inside * 0.18f);
+        float hotAmt = (hot * 1.75f + body * 0.3f) * (shell + inside * 0.18f + far * 0.35f);
         cr += hotAmt * 0.30f; cg += hotAmt * 0.68f; cb += hotAmt * 1.00f;
         float warmAmt = warm * 1.6f * patch * shell;
         cr += warmAmt * mix(1.00f, 0.50f, green);
         cg += warmAmt * mix(0.72f, 1.00f, green);
         cb += warmAmt * mix(0.14f, 0.22f, green);
         float dust = dustCloud * (0.4f + dustThreads * 1.5f);
-        float dustAmt = dust * (rim * 1.5f + shell * 0.6f + inside * 0.3f);
+        float dustAmt = dust * (rim * 1.5f + shell * 0.6f + inside * 0.3f + far * 1.1f);
         float pink = smoothstep(-0.15f, 0.25f, 0.56f * noise(px * 1.3f + 2f, py * 1.3f + 2f));
         float orange = smoothstep(0.05f, 0.35f, 0.56f * noise(px * 1.1f - 6f, py * 1.1f + 1f)) * (1f - pink);
         cr += dustAmt * 1.00f;
@@ -357,7 +360,8 @@ public class SupernovaArt {
         k.bright = 1.35f;
         k.core = 1f;
         k.maxDetail = 2.6f;
-        k.space = new float[] {0.030f, 0.058f, 0.130f};
+        k.space = new float[] {0.075f, 0.070f, 0.200f};
+        k.outer = 1f;
         // The supernova is 76 dp across inside the 108 dp layer: a little wider than the 66-72 dp a launcher
         // shows, so it fills the shape; masks of any shape only trim its faint outer wisps.
         return render(size, 38f / 54f, k);
