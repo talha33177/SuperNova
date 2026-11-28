@@ -58,8 +58,13 @@ class Bandwidth {
     val narrowband: Boolean get() = highShare < NARROWBAND_BELOW
 
     companion object {
-        // Real recordings: R-01 helmet 1.36 %, HOCO earbuds 0.016 %, so the line sits safely between them.
-        const val NARROWBAND_BELOW = 0.002
+        // Real recordings through this filter. Phone-call quality is never above 0.016 %: HOCO earbuds 0.016,
+        // a real phone-call-quality R-01 link 0.001, a full one cut to phone-call quality 0.005. Full quality
+        // depends on what's said: 1.36 % for the R-01 on 25 Nov, but only 0.14-0.18 % for the user's soft,
+        // close voice on a good R-01 link (28 Nov), which the old line (0.2 %) called phone-call quality. Nova
+        // then reopened the link, and the reopened one really was phone-call quality (0.001 %). 0.05 % sits
+        // three times clear of both.
+        const val NARROWBAND_BELOW = 0.0005
         private const val ENOUGH_CHUNKS = 15
         private const val LOUD_RMS = 300.0 // about -40 dBFS
 

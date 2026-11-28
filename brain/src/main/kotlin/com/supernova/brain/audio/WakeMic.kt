@@ -88,19 +88,16 @@ object WakeMicPolicy {
     }
 
     /**
-     * After measuring the headset mic on a link: reopen a phone-call-quality link to try for full quality
-     * (twice for a headset that has given full quality before, once for any other), then stay on the
-     * headset unless it has never given full quality.
+     * After measuring the headset mic on a link. A headset that has given full quality stays on its mic as it
+     * is: reopening its link never brought full quality back (27-28 Nov), and on 28 Nov a reopen turned a good
+     * R-01 link into a real phone-call-quality one (0.143 % → 0.001 %). Any other headset gets its link
+     * reopened once, in case the first one was just bad, before the phone's mic takes over.
      */
-    fun afterMeasure(narrowband: Boolean, record: MicRecord?, reopensThisConnection: Int): LinkAction {
-        if (!narrowband) return LinkAction.Keep
-        val canDoFull = record?.everFullQuality == true
-        val maxReopens = if (canDoFull) 2 else 1
-        return when {
-            reopensThisConnection < maxReopens -> LinkAction.Reopen(if (reopensThisConnection == 0) 3_000 else 10_000)
-            canDoFull -> LinkAction.StayOnHeadset
-            else -> LinkAction.UsePhoneMic
-        }
+    fun afterMeasure(narrowband: Boolean, record: MicRecord?, reopensThisConnection: Int): LinkAction = when {
+        !narrowband -> LinkAction.Keep
+        record?.everFullQuality == true -> LinkAction.StayOnHeadset
+        reopensThisConnection < 1 -> LinkAction.Reopen(3_000)
+        else -> LinkAction.UsePhoneMic
     }
 
     /** The record after a measurement: full quality protects the headset for good; [action] is what was decided. */

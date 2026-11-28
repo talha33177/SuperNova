@@ -59,6 +59,24 @@ class BandwidthTest {
     }
 
     @Test
+    fun aSoftVoiceOnAGoodLinkIsStillFullQuality() {
+        // 28 Nov 2026: the user's close, soft voice on a good R-01 link measured 0.14-0.18 % above 4 kHz, and the
+        // old 0.2 % line called that phone-call quality. Real phone-call quality is never above 0.016 % (HOCO).
+        fun voiceWithHighShare(share: Double): ShortArray {
+            val low = 8000.0
+            val high = low * kotlin.math.sqrt(share)
+            return ShortArray(16_000 * 3) { i ->
+                (low * kotlin.math.sin(2 * Math.PI * 300 * i / 16_000) + high * kotlin.math.sin(2 * Math.PI * 5_000 * i / 16_000)).toInt().toShort()
+            }
+        }
+        val soft = measure(voiceWithHighShare(0.0014))
+        assertTrue(soft.decided)
+        assertFalse(soft.narrowband, "share ${soft.highShare}")
+        val hoco = measure(voiceWithHighShare(0.00016))
+        assertTrue(hoco.narrowband, "share ${hoco.highShare}")
+    }
+
+    @Test
     fun silenceDecidesNothing() {
         assertFalse(measure(ShortArray(16_000 * 3)).decided)
     }

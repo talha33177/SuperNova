@@ -14,9 +14,10 @@ class WakeMicTest {
     @Test
     fun aHeadsetThatGaveFullQualityIsNeverGivenUpOn() {
         // 27 Nov 2026: after a call and a conversation the R-01's link came back in phone-call quality.
+        // 28 Nov: reopening never brought full quality back, and once turned a good link bad (0.143 % → 0.001 %),
+        // so its link is left alone.
         val r01 = MicRecord(everFullQuality = true)
-        assertEquals(LinkAction.Reopen(3_000), WakeMicPolicy.afterMeasure(narrowband = true, record = r01, reopensThisConnection = 0))
-        assertEquals(LinkAction.Reopen(10_000), WakeMicPolicy.afterMeasure(narrowband = true, record = r01, reopensThisConnection = 1))
+        assertEquals(LinkAction.StayOnHeadset, WakeMicPolicy.afterMeasure(narrowband = true, record = r01, reopensThisConnection = 0))
         assertEquals(LinkAction.StayOnHeadset, WakeMicPolicy.afterMeasure(narrowband = true, record = r01, reopensThisConnection = 2))
         // However many bad links follow, "Hey Nova" stays on the helmet.
         var record: MicRecord = r01
