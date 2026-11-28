@@ -116,6 +116,8 @@ public class SupernovaArt {
         float maxDetail = 4f;
         // Launcher icon: the clouds carry on out to the corners instead of fading to dark (no black frame).
         float outer = 0f;
+        // Launcher icon: a solid colour behind the round supernova (its soft edge fades into it); null in the app.
+        float[] backdrop = null;
         float[] space = {0.012f, 0.020f, 0.030f};
     }
 
@@ -237,6 +239,10 @@ public class SupernovaArt {
         oB = 1.0f * halo + oB * (1f - halo);
         oA = halo + oA * (1f - halo);
         float clip = 1f - smoothstep(0.96f, 1f, r0);
+        if (k.backdrop != null) {
+            float rest = 1f - oA * clip;
+            return new float[] {oR * clip + k.backdrop[0] * rest, oG * clip + k.backdrop[1] * rest, oB * clip + k.backdrop[2] * rest, 1f};
+        }
         return new float[] {oR * clip, oG * clip, oB * clip, oA * clip};
     }
 
@@ -351,19 +357,26 @@ public class SupernovaArt {
         }
     }
 
-    /** The launcher icon's 108 dp layer at [size] pixels: deep blue space, a brighter, bolder supernova, its star. */
+    /**
+     * The launcher icon's 108 dp layer at [size] pixels: the round supernova in the middle of a deep blue
+     * square, its edge fading softly into the blue (no black ring), drawn brighter and bolder than in the
+     * app, with the exploded star glowing at its centre, so it reads at 60 dp among other icons.
+     */
     static BufferedImage icon(int size) {
         Look k = new Look();
         k.time = 2f; // the moment the app's mark starts from, so icon and app match
-        k.disk = false;
+        k.disk = true;
         k.stars = 0.7f;
         k.bright = 1.35f;
         k.core = 1f;
         k.maxDetail = 2.6f;
-        k.space = new float[] {0.075f, 0.070f, 0.200f};
-        k.outer = 1f;
-        // The supernova is 76 dp across inside the 108 dp layer: a little wider than the 66-72 dp a launcher
-        // shows, so it fills the shape; masks of any shape only trim its faint outer wisps.
-        return render(size, 38f / 54f, k);
+        k.space = new float[] {0.020f, 0.045f, 0.120f}; // the inside: a darker shade of the blue
+        k.backdrop = ICON_BLUE;
+        // The supernova is 60 dp across inside the 108 dp layer, so deep blue shows all round it within the
+        // 66-72 dp a launcher shows.
+        return render(size, 30f / 54f, k);
     }
+
+    /** The icon's deep blue (#0D296B, also res/drawable/ic_launcher_background.xml). */
+    static final float[] ICON_BLUE = {0x0D / 255f, 0x29 / 255f, 0x6B / 255f};
 }
