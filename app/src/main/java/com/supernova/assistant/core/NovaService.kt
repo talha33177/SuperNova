@@ -730,6 +730,10 @@ class NovaService : Service() {
      * (WakeMicPolicy.afterMeasure): reopen a bad link, stay on a headset that can do full quality, or use
      * the phone's mic for the rest of this connection with one that never could.
      */
+    /** After a conversation: whether "Hey Nova" will want the headset's mic next (so its link can stay open). */
+    private fun keepLinkForWake(): Boolean =
+        _running.value && NovaSettings.wakeWord(this) && NovaSettings.headsetWake(this) && !inPhoneCall() && !musicPlaying()
+
     /** The phone's own mic came up in phone-call quality, so "Hey Nova" listens with its plain mic until Nova is off. */
     private var phoneMicPlainAuto = false
 
@@ -1564,6 +1568,7 @@ class NovaService : Service() {
         fun sincePress() = "${SystemClock.elapsedRealtime() - pressedAt} ms after the button"
         val toCarryOut = mutableListOf<Command>()
         conversationStartedAt = System.currentTimeMillis() // what was said before this is "earlier" for the AI
+        val musicBefore = musicPlaying() // Nova pauses it; it comes back when she's done
         withAudioFocus(callAudio = true) {
             val linked = helmet.openMicLink()
             try {
@@ -1660,7 +1665,17 @@ class NovaService : Service() {
                     missed = false
                 }
             } finally {
-                helmet.closeMicLink()
+                // Straight back to listening for "Hey Nova" on the same headset link when nothing else needs the
+                // headset: closing and reopening the link is when the R-01 comes back in phone-call quality, which
+                // the detector can't hear (28 Nov: full quality on a session's first link; 0.14 % and then 0.001 %
+                // above 4 kHz on the links reopened after a conversation, and reopening again didn't help). A call
+                // or music command to carry out, or music to come back, needs the headset free: close it then.
+                if (linked && toCarryOut.isEmpty() && !musicBefore && keepLinkForWake()) {
+                    wakeOnHeadset = true // listening takes the open link back (or closes it if it picks the phone's mic)
+                    EventLog.add("MIC", "Kept the headset's mic link open for \"Hey Nova\" (reopening it can lose full quality)")
+                } else {
+                    helmet.closeMicLink()
+                }
             }
         }
         for (command in toCarryOut) {
