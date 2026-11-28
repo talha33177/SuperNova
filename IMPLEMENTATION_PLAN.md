@@ -540,6 +540,8 @@ Reminders, timers, notes, weather (Open-Meteo), "where am I", sharing your locat
 
 Google is rolling out developer verification for apps installed outside the Play Store: in some countries from September 2026, and more widely from 2027. Installing your own app from your PC over USB (ADB) is still allowed. There is also a free hobbyist account if you ever want to share the app with up to 20 devices.
 
+**Sharing with friends (28 Nov 2026).** `./gradlew :app:assembleRelease` makes `app/build/outputs/apk/release/app-release.apk`. It's signed with the key in `release-key/`, which is gitignored: keep a copy, because without it a new version can't install over your friends' copy (they'd have to uninstall first). Raise `versionCode` for each new APK you send. Your own phone stays on the debug build, so its logs and recordings can still be read over USB. The first one, `SuperNova-0.1.apk`, needs Android 12 or newer on a 64-bit phone. Each friend adds their own free Gemini key in Settings → AI services. Nova greets them by the name they tell her, never yours. The September 2026 verification wave covers Brazil, Indonesia, Singapore and Thailand only, so the APK still installs in Bangladesh; check again before the 2027 rollout.
+
 ---
 
 ## 15. Open questions

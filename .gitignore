@@ -9,3 +9,7 @@ captures/
 *.aab
 # Your AI keys: never commit or share these
 nova-keys.properties
+# The key that signs the APK you share with friends: never commit it, keep a copy somewhere safe
+release-key/
+*.jks
+*.keystore

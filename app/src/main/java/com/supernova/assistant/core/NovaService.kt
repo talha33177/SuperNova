@@ -1718,6 +1718,8 @@ class NovaService : Service() {
      */
     private fun newLiveSession(linked: Boolean, toCarryOut: MutableList<Command>, preRoll: ShortArray? = null): LiveSession? {
         val key = NovaSettings.aiKey(this, "Gemini") ?: return null.also { EventLog.add("LIVE", "No Gemini key, so the normal way") }
+        // Only the name they told Nova ("My name is …"): friends use this app too, so never a made-up one.
+        val greeting = yourName()?.let { "greeting by name, like \"Hey $it!\" or \"Yes, $it?\"" } ?: "greeting, like \"Hey!\" or \"Yes?\""
         // The language rule comes first: it matters most, and Gemini follows early instructions best.
         val instructions = """
             LANGUAGE RULE, MOST IMPORTANT: you speak ONLY English or Bangla (Bengali). Never any other language:
@@ -1739,8 +1741,8 @@ class NovaService : Service() {
 
             You are talking live, by voice, in real time: keep it short, warm and natural, and react like a person.
             The conversation starts with the user calling you ("Hey Nova", which may sound like "Hey Noba"; or just
-            silence after a button press). If they only called you, answer with a very short, warm greeting by name,
-            like "Hey Talha!" or "Yes, Talha?", and wait. If they said more ("Hey Nova, call Ammu"), just do it.
+            silence after a button press). If they only called you, answer with a very short, warm $greeting,
+            and wait. If they said more ("Hey Nova, call Ammu"), just do it.
             When a phone action returns text (a weather report, a question), say it in your own words.
             MESSAGES are different: read each message word for word as written, with who sent it. Never summarise,
             translate or guess what a message means. Many messages are in Bangla, or in Banglish (Bangla written in
