@@ -79,3 +79,35 @@ tested on its own, then the whole list as the phone runs it (one stream, half vo
 
 The clips without the phrase include "nobody", "I know", "a novel", "over and over" and "Lenovo" spoken by
 the Windows voices (made with System.Speech at 16 kHz mono). "A NOVA" was rejected: it woke up on "a novel".
+
+## "Hello Noba", "Hi Noba", and why not plain "Nova" (28 Nov 2026)
+
+The user asked for "Hi Nova", "Hello Nova" and plain "Nova". The first two were already in the list; the
+Noba spellings (the user's pronunciation) were not. Clips: the Windows voices (David, Zira) saying each
+phrase three times, look-alike words ("nobody", "November", "innovation", "renovation", "Casanova", "a novel",
+"Lenovo", ...), Bangla-like words ("nobo", "noboborsho", "nobab", ...), and 11 real recordings of other people's
+talk near the user's phone. Phone mic, so full volume (`VariantTest -Dgain=1.0`, in this folder), the app's 1.5 / 0.25:
+
+| List | phrases caught (TTS) | false wake-ups |
+|---|---|---|
+| before | 21 | 0 |
+| plus `▁HI ▁NO B A @HI_NOBA` and `▁HE LL O ▁NO B A @HELLO_NOBA` | 27 (all six "Hello Noba"s) | 0 |
+| plus plain `▁NO V A` | catches "Nova" | 6 (look-alikes such as "a novel", "Lenovo") |
+| plain `▁NO V A`, threshold 0.35 / 0.45 / 0.55 / 0.65 | 11 / 7 / 6 / 5 of 12 | 3 / 2 / 1 / 1 |
+| plus plain `▁NO B A` | some | 3 (incl. Bangla "nobo") |
+
+So "Hello Noba" and "Hi Noba" were added and plain "Nova" was not: at no threshold does it stay quiet on
+everyday words while still hearing "Nova". The user's real helmet clips are caught exactly as before.
+
+Measurement trap: `spotter.createStream(keywords)` *adds* the given phrases to the ones in the spotter's
+keywords file, so a "phrase on its own" row in VariantProbe is really "the app's list plus that phrase".
+Compare rows against the list's own row, or build the spotter on an empty keywords file to test a phrase alone.
+
+## The "Hey Nova" test records its whole minute
+
+The one-minute test in Diagnostics saves everything the mic gave the detector as `files/wake-test-HHmmss.wav`
+(the last 3), and logs each catch as `heard N at S s` from the start of the recording (gaps while the listener
+restarts are silent, so the times line up). Daily-use misses (`wake-miss-*`) are only saved for loud speech:
+on 28 Nov the user's quiet tries on the phone's mic never reached them. To find each missed try:
+
+    adb exec-out run-as com.supernova.assistant cat files/wake-test-HHmmss.wav > test.wav

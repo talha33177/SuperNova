@@ -7,8 +7,13 @@ import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.ui.Alignment
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -42,9 +47,9 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [34], application = Application::class, qualifiers = "w411dp-h914dp-xhdpi")
 class ScreenshotTest {
 
-    private fun shoot(file: String, tall: Boolean = false, content: @Composable () -> Unit) {
+    private fun shoot(file: String, tall: Boolean = false, width: Int = 411, content: @Composable () -> Unit) {
         for (dark in listOf(true, false)) {
-            RuntimeEnvironment.setQualifiers("w411dp-${if (tall) "h1900dp" else "h914dp"}-${if (dark) "night" else "notnight"}-xhdpi")
+            RuntimeEnvironment.setQualifiers("w${width}dp-${if (tall) "h1900dp" else "h914dp"}-${if (dark) "night" else "notnight"}-xhdpi")
             val app = ApplicationProvider.getApplicationContext<Application>()
             shadowOf(app.packageManager).addOrUpdateActivity(
                 ActivityInfo().apply {
@@ -90,6 +95,17 @@ class ScreenshotTest {
         HomeScreen(status, running = true, talking = true, chat = chat, actions = actions, onOpenSettings = {}, onOpenChat = {})
     }
 
+    /** The user's own phone: its display size is set larger, so it's 384 dp wide. The headline must still fit. */
+    @Test
+    fun homeOnTheUsersPhone() {
+        shoot("home-384dp", width = 384) {
+            HomeScreen(status, running = true, talking = false, chat = chat, actions = actions, onOpenSettings = {}, onOpenChat = {})
+        }
+        shoot("home-listening-384dp", width = 384) {
+            HomeScreen(status, running = true, talking = true, chat = chat, actions = actions, onOpenSettings = {}, onOpenChat = {})
+        }
+    }
+
     @Test
     fun settings() = shoot("settings", tall = true) { settingsPage(null) }
 
@@ -124,12 +140,35 @@ class ScreenshotTest {
         )
     }
 
+    /**
+     * Nova's mark: resting, on, and in a conversation with a loud voice; then the sizes the app uses.
+     * Screenshots here are drawn in software, so they show the still picture (the launcher icon's); the
+     * live GPU shader can only be seen on the phone. Its picture is tools/logo/SupernovaArt.java's.
+     */
+    @Test
+    fun mark() = shoot("mark") {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                NovaMark(NovaState.OFF, 118.dp)
+                NovaMark(NovaState.ON, 118.dp)
+                NovaMark(NovaState.LISTENING, 118.dp, voice = 0.8f)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                NovaMark(NovaState.LISTENING, 20.dp)
+                NovaMark(NovaState.ON, 22.dp)
+                NovaMark(NovaState.ON, 76.dp)
+                NovaMark(NovaState.ON, 136.dp)
+            }
+            NovaMark(NovaState.ON, 340.dp)
+        }
+    }
+
     /** The launcher icon, as Android shows it in a circle. */
     @Test
     fun appIcon() = shoot("app-icon") {
         Box(Modifier.size(220.dp).clip(CircleShape)) {
             Image(painterResource(R.drawable.ic_launcher_background), null, Modifier.size(220.dp))
-            Image(painterResource(R.drawable.ic_launcher_foreground), null, Modifier.size(220.dp))
+            Image(painterResource(R.mipmap.ic_launcher_foreground), null, Modifier.size(220.dp))
         }
     }
 
@@ -167,13 +206,14 @@ class ScreenshotTest {
             rideBriefing = true,
             headsUps = true,
             rideRecorder = true,
+            onScreen = true,
             busyReplyTemplate = BusyMessage.DEFAULT_TEMPLATE,
             busyReplyPreview = BusyMessage.text(null, "Talha"),
             liveVoice = true,
             liveVoiceName = "Leda",
             memoryFacts = listOf("My name is Talha", "My office is in Gulshan", "I ride a Yamaha R15"),
             diary = listOf("Fri 27 Nov: Rode to Gulshan in the rain; called Ammu on the way back."),
-            canOpenMaps = true,
+            overOtherApps = true,
             emergencyContacts = listOf("Ammu", "Faisal"),
             voiceStyle = "Bright",
             aiKeys = mapOf("Groq" to true, "Gemini" to true, "OpenRouter" to false, "TomTom" to false),
@@ -183,9 +223,9 @@ class ScreenshotTest {
             requestPermissions = {}, openNotificationAccess = {}, openBatterySettings = {}, startNova = {}, stopNova = {},
             talk = {}, allowRedialCatcher = {}, setWakeWord = {}, setHeadsetWake = {}, setKeepHeadsetDuringMusic = {},
             setSleepWithoutHeadset = {}, chooseVoice = {}, chooseVoiceStyle = {}, setAnnounceMessages = {},
-            setAnnounceCalls = {}, setRideBriefing = {}, setHeadsUps = {}, setRideRecorder = {}, saveBusyReply = {},
+            setAnnounceCalls = {}, setRideBriefing = {}, setHeadsUps = {}, setRideRecorder = {}, setOnScreen = {}, saveBusyReply = {},
             setLiveVoice = {}, chooseLiveVoice = {}, forgetFact = {}, forgetAllFacts = {}, clearDiary = {},
-            sendChat = {}, clearChat = {}, allowOpenMaps = {}, removeEmergencyContact = {}, getMoreVoices = {},
+            sendChat = {}, clearChat = {}, allowOverOtherApps = {}, removeEmergencyContact = {}, getMoreVoices = {},
             setFullGreeting = {}, forgetSims = {}, saveAiKey = { _, _ -> }, testAi = { _, _ -> },
             runTest = { _, _ -> }, musicPrevious = {}, musicPlayPause = {}, musicNext = {},
         )

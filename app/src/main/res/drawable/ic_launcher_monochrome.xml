@@ -1,17 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The mark in one colour, for Android's themed icons. -->
+<!--
+  The mark in one colour, for Android's themed icons: the supernova's round shell, with the star that
+  exploded at its centre.
+-->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
     <path
-        android:pathData="M40.565,67.435 A19,19 0 1,1 67.435,67.435"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="7"
-        android:strokeLineCap="round"
-        android:fillColor="#00000000" />
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M54,33 a21,21 0 1,1 0,42 a21,21 0 1,1 0,-42 z M54,40.5 a13.5,13.5 0 1,1 0,27 a13.5,13.5 0 1,1 0,-27 z" />
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M54,48.3 a5.7,5.7 0 1,1 0,11.4 a5.7,5.7 0 1,1 0,-11.4 z" />
+        android:pathData="M54,50.5 a3.5,3.5 0 1,1 0,7 a3.5,3.5 0 1,1 0,-7 z" />
 </vector>

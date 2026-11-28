@@ -142,12 +142,14 @@ class WakeWordListener(private val context: Context, private val onWake: (String
             while (listening && heard == null) {
                 val read = recorder.read(chunk, 0, chunk.size)
                 if (read <= 0) continue
+                WakeTestRecorder.feed(chunk, read) // during the "Hey Nova" test, everything the mic gives the detector
                 val readAt = android.os.SystemClock.elapsedRealtime()
                 lastAudioAt = readAt
                 for (i in 0 until read) if (chunk[i].toInt() != 0) {
                     lastSoundAt = readAt
                     break
                 }
+                val sumBefore = levelSum
                 for (i in 0 until read) {
                     recent[recentAt] = chunk[i]
                     recentAt = (recentAt + 1) % recent.size
@@ -157,6 +159,8 @@ class WakeWordListener(private val context: Context, private val onWake: (String
                     levelSum += v.toDouble() * v
                 }
                 levelCount += read
+                // Her mark, if it's on screen, ripples a little when the mic hears you, even before "Hey Nova".
+                VoiceLevel.heard(0.6f * VoiceLevel.fromRms(kotlin.math.sqrt((levelSum - sumBefore) / read)))
                 // Through a headset: is its mic full quality? Phone-call quality can't be recognised (see Bandwidth).
                 if (quality != null && !quality.decided) {
                     quality.add(chunk, read)

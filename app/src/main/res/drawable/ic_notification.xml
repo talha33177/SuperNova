@@ -1,17 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The status bar icon: SuperNova's gauge mark in white (Android colours it). -->
+<!-- The status bar icon: the supernova's round shell and centre star in white (Android colours it). -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
     <path
-        android:pathData="M6.343,17.657 A8,8 0 1,1 17.657,17.657"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="2.6"
-        android:strokeLineCap="round"
-        android:fillColor="#00000000" />
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M12,3 a9,9 0 1,1 0,18 a9,9 0 1,1 0,-18 z M12,6.4 a5.6,5.6 0 1,1 0,11.2 a5.6,5.6 0 1,1 0,-11.2 z" />
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M12,9.6 a2.4,2.4 0 1,1 0,4.8 a2.4,2.4 0 1,1 0,-4.8 z" />
+        android:pathData="M12,10.3 a1.7,1.7 0 1,1 0,3.4 a1.7,1.7 0 1,1 0,-3.4 z" />
 </vector>

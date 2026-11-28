@@ -113,7 +113,7 @@ fun ChatScreen(lines: List<ChatLine>, thinking: Boolean, actions: NovaActions, o
 @Composable
 private fun ChatIdeas(onPick: (String) -> Unit) {
     Column(Modifier.fillMaxWidth().padding(top = 40.dp, bottom = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        NovaMark(NovaState.ON, 44.dp)
+        NovaMark(NovaState.ON, 76.dp)
         Gap(16.dp)
         Text("Tell Nova about you", style = MaterialTheme.typography.titleLarge)
         Gap(6.dp)
@@ -145,7 +145,7 @@ private fun ChatIdeas(onPick: (String) -> Unit) {
 @Composable
 private fun Typing() {
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 4.dp)) {
-        NovaMark(NovaState.LISTENING, 18.dp)
+        NovaMark(NovaState.LISTENING, 20.dp)
         Spacer(Modifier.width(8.dp))
         Text("Nova is thinking…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }

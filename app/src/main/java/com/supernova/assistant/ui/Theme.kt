@@ -1,13 +1,6 @@
 package com.supernova.assistant.ui
 
 import androidx.annotation.DrawableRes
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -50,12 +43,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
@@ -488,58 +476,6 @@ fun QuotePill(text: String, modifier: Modifier = Modifier, onClick: (() -> Unit)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(horizontal = 16.dp, vertical = 10.dp),
     )
-}
-
-enum class NovaState { OFF, ON, LISTENING }
-
-/**
- * Nova's mark: a gauge ring, open at the bottom like a rev counter, with a hub in the middle. Amber when
- * she's on; while she's listening a light sweeps along the ring. It holds still in previews and screenshots.
- */
-@Composable
-fun NovaMark(state: NovaState, size: Dp, modifier: Modifier = Modifier) {
-    val scheme = MaterialTheme.colorScheme
-    val sweep = if (state == NovaState.LISTENING && !LocalInspectionMode.current) {
-        rememberInfiniteTransition(label = "mark").animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(900, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-            label = "sweep",
-        ).value
-    } else {
-        0.5f
-    }
-    // Small marks need a bolder ring to read; big ones look finer with a thinner one and a smaller hub.
-    val large = size >= 40.dp
-    Canvas(modifier.size(size)) {
-        val stroke = this.size.minDimension * if (large) 0.075f else 0.14f
-        val radius = (this.size.minDimension - stroke) / 2f
-        val hub = radius * if (large) 0.2f else 0.3f
-        val topLeft = Offset(center.x - radius, center.y - radius)
-        val ring = Size(radius * 2, radius * 2)
-        val on = state != NovaState.OFF
-        drawArc(
-            color = if (on) scheme.primary else scheme.outline,
-            startAngle = 135f,
-            sweepAngle = 270f,
-            useCenter = false,
-            topLeft = topLeft,
-            size = ring,
-            style = Stroke(stroke, cap = StrokeCap.Round),
-        )
-        if (state == NovaState.LISTENING) {
-            drawArc(
-                color = scheme.onSurface,
-                startAngle = 135f + sweep * 210f,
-                sweepAngle = 60f,
-                useCenter = false,
-                topLeft = topLeft,
-                size = ring,
-                style = Stroke(stroke, cap = StrokeCap.Round),
-            )
-        }
-        drawCircle(if (on) scheme.onSurface else scheme.outline, radius = hub, center = center)
-    }
 }
 
 /** A small round light: green for good, amber for on, red for something wrong. */

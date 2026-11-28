@@ -381,7 +381,9 @@ class LiveSession(
                         sum += v * v
                         i += 2
                     }
-                    if (read > 1 && kotlin.math.sqrt(sum / (read / 2)) > 500) lastVoiceAt = now
+                    val rms = if (read > 1) kotlin.math.sqrt(sum / (read / 2)) else 0.0
+                    if (rms > 500) lastVoiceAt = now
+                    VoiceLevel.heard(VoiceLevel.fromRms(rms)) // her mark moves with your voice
                 }
                 if (!ready) {
                     // Gemini isn't connected yet: keep what you say (up to 10 s) and send it when it is.
@@ -450,6 +452,7 @@ class LiveSession(
                     track.flush()
                     track.play()
                     flushSpeaker = false
+                    VoiceLevel.stopPlaying()
                 }
                 val data = playback.poll(100, TimeUnit.MILLISECONDS) ?: continue
                 track.write(data, 0, data.size)
@@ -457,6 +460,7 @@ class LiveSession(
                 // Until her words have played (plus a short tail), the mic sends silence so she doesn't hear herself.
                 val buffered = (framesWritten - (track.playbackHeadPosition.toLong() and 0xFFFFFFFFL)).coerceAtLeast(0)
                 speakingUntil = SystemClock.elapsedRealtime() + buffered * 1000 / rate + ECHO_TAIL_MS
+                VoiceLevel.playing(data, data.size, buffered * 1000 / rate, rate) // her mark moves as she speaks
             }
             Thread.sleep(300) // let the last words play out
         } finally {

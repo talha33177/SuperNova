@@ -49,6 +49,7 @@ object NovaSettings {
     private const val LAST_BRIEFING_AT = "last_briefing_at"
     private const val HEADS_UPS = "heads_ups"
     private const val RIDE_RECORDER = "ride_recorder"
+    private const val ON_SCREEN = "on_screen"
     private const val NOVA_ON = "nova_on"
     private const val BUSY_REPLY = "busy_reply"
     private const val LIVE_VOICE = "live_voice"
@@ -171,6 +172,16 @@ object NovaSettings {
 
     fun setRideRecorder(context: Context, on: Boolean) {
         prefs(context).edit().putBoolean(RIDE_RECORDER, on).apply()
+    }
+
+    /**
+     * Whether Nova's supernova appears at the bottom of the screen while you talk to her with the phone
+     * unlocked, like Siri (needs Android's "Appear on top" permission too).
+     */
+    fun onScreen(context: Context): Boolean = prefs(context).getBoolean(ON_SCREEN, true)
+
+    fun setOnScreen(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean(ON_SCREEN, on).apply()
     }
 
     /** When the last ride briefing began (epoch ms), so it comes at most every 2 hours, also across restarts. */

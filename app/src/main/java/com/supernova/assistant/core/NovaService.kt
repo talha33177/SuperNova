@@ -2,13 +2,16 @@ package com.supernova.assistant.core
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
@@ -23,6 +26,7 @@ import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
@@ -50,6 +54,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
@@ -165,6 +171,13 @@ class NovaService : Service() {
 
         private val _running = MutableStateFlow(false)
         val running: StateFlow<Boolean> = _running.asStateFlow()
+
+        /** True while Nova's own app is on screen: its home screen shows her supernova already. */
+        private val appOnScreen = MutableStateFlow(false)
+
+        fun setAppOnScreen(on: Boolean) {
+            appOnScreen.value = on
+        }
 
         private val _talking = MutableStateFlow(false)
 
@@ -558,6 +571,7 @@ class NovaService : Service() {
         CallWatch.onEvent = { event -> onCallEvent(event) }
         CallWatch.onRingingNumber = { number -> onRingingNumber(number) }
         stopCallListening = CallWatch.listen(this)
+        watchScreenForMark()
         scope.launch {
             contacts = withContext(Dispatchers.IO) { PhoneContacts.load(this@NovaService) }
             EventLog.add("NOVA", "Contacts loaded: ${contacts.size}")
@@ -794,7 +808,7 @@ class NovaService : Service() {
         if (asleep == value) return false
         val wasAsleep = asleep
         asleep = value
-        EventLog.add("NOVA", if (value) "No headset connected: Nova sleeps until one connects" else "Headset connected: Nova is awake")
+        EventLog.add("NOVA", if (value) "No headset connected: Nova sleeps until one connects" else "Nova is awake")
         if (_running.value) getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification())
         return wasAsleep != false && !value // also right after Nova is turned on (null), so you know she's ready
     }
@@ -1008,6 +1022,64 @@ class NovaService : Service() {
                 type == AudioDeviceInfo.TYPE_BLE_HEADSET
     }
 
+    // ---- Nova on the screen, like Siri ----
+
+    private val floatingMark by lazy { NovaOverlay(this) { endConversationByTap() } }
+
+    /** The screen is on and unlocked: someone is using the phone. */
+    private val screenInUse = MutableStateFlow(false)
+    private var floatingMarkJob: Job? = null
+
+    private val screenWatcher = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            screenInUse.value = isScreenInUse()
+        }
+    }
+
+    private fun isScreenInUse(): Boolean =
+        getSystemService(PowerManager::class.java).isInteractive && !getSystemService(KeyguardManager::class.java).isKeyguardLocked
+
+    /**
+     * While you talk to Nova with the phone unlocked, her supernova floats at the bottom of the screen over
+     * whatever app is open (not over her own app, whose home screen shows it already, and never on the lock
+     * screen). Needs the setting and Android's "Appear on top" permission.
+     */
+    private fun watchScreenForMark() {
+        screenInUse.value = isScreenInUse()
+        val events = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT) // unlocked
+        }
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(screenWatcher, events, Context.RECEIVER_NOT_EXPORTED) else registerReceiver(screenWatcher, events)
+        floatingMarkJob = scope.launch {
+            combine(_talking, appOnScreen, screenInUse) { talking, appOpen, inUse -> talking && !appOpen && inUse }
+                .distinctUntilChanged()
+                .collect { show ->
+                    if (show && NovaSettings.onScreen(this@NovaService)) {
+                        if (!floatingMark.show() && !floatingMark.allowed()) EventLog.add("NOVA", "Nova can't appear on the screen: allow \"Appear on top\" in Settings")
+                    } else {
+                        floatingMark.hide()
+                    }
+                }
+        }
+    }
+
+    private fun stopWatchingScreen() {
+        floatingMarkJob?.cancel()
+        floatingMarkJob = null
+        runCatching { unregisterReceiver(screenWatcher) }
+        floatingMark.hide()
+    }
+
+    /** Tapping her supernova on the screen ends the conversation, like tapping Siri away. */
+    private fun endConversationByTap() {
+        if (!_talking.value) return
+        EventLog.add("NOVA", "Conversation ended by tapping Nova on the screen")
+        tts?.stop()
+        testJob?.cancel()
+    }
+
     private fun stopRideMode() {
         testJob?.cancel()
         testJob = null
@@ -1024,8 +1096,10 @@ class NovaService : Service() {
         mainHandler.removeCallbacks(wakeCheck)
         mainHandler.removeCallbacks(rideWatch)
         mainHandler.removeCallbacks(wakeCountOver)
+        if (wakeCount != null) WakeTestRecorder.stop(filesDir)?.let { EventLog.add("TEST", "\"Hey Nova\" test stopped early: $it") }
         wakeCount = null
         rideRecorder.stop()
+        stopWatchingScreen()
         wakeStatus = null
         lastWakeWhy = null
         stopWakeListening()
@@ -1174,6 +1248,7 @@ class NovaService : Service() {
             return
         }
         wakeCount = WakeCount()
+        WakeTestRecorder.start() // the whole minute, quiet tries too, for finding each miss on the PC
         mainHandler.postDelayed(wakeCountOver, WAKE_COUNT_MS)
         EventLog.add("TEST", "\"Hey Nova\" test: say it $WAKE_COUNT_TRIES times in the next minute, a few seconds apart")
         scope.launch {
@@ -1188,7 +1263,7 @@ class NovaService : Service() {
     private fun countWake(): Boolean {
         val count = wakeCount ?: return false
         count.heard++
-        EventLog.add("TEST", "\"Hey Nova\" test: heard ${count.heard}")
+        EventLog.add("TEST", "\"Hey Nova\" test: heard ${count.heard} at ${"%.1f".format(java.util.Locale.US, WakeTestRecorder.elapsed())} s")
         Beeper.beep(ToneGenerator.TONE_PROP_ACK, 150, if (wakeOnHeadset) AudioManager.STREAM_VOICE_CALL else AudioManager.STREAM_MUSIC)
         updateWakeListening() // straight back to listening for the next one
         if (count.heard >= WAKE_COUNT_TRIES) finishWakeCount()
@@ -1199,7 +1274,8 @@ class NovaService : Service() {
         val count = wakeCount ?: return
         wakeCount = null
         mainHandler.removeCallbacks(wakeCountOver)
-        EventLog.add("TEST", "\"Hey Nova\" test: heard it ${count.heard} times in a minute (missed tries are saved as wake-miss-*.wav)")
+        val recording = WakeTestRecorder.stop(filesDir)
+        EventLog.add("TEST", "\"Hey Nova\" test: heard it ${count.heard} times in a minute" + (recording?.let { " (everything the mic heard: $it)" } ?: ""))
         if (!_running.value) return
         val times = if (count.heard == 1) "once" else "${count.heard} times"
         scope.launch {
@@ -1321,7 +1397,7 @@ class NovaService : Service() {
                 heardSpeech = true
                 EventLog.add("SPEECH", "Hearing speech")
             }
-            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onRmsChanged(rmsdB: Float) = VoiceLevel.heard(((rmsdB - 1f) / 9f).coerceIn(0f, 1f)) // about -2..10 dB
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() {}
             override fun onError(error: Int) {
@@ -1437,22 +1513,29 @@ class NovaService : Service() {
                     null
                 }
                 if (live != null) {
-                    val chimeMs = Beeper.chime(callAudio = linked)
-                    live.startMic(muteMs = chimeMs + 60) // the chime itself isn't sent
-                    // Gemini usually connects in 1.1 s (1.9 s for the slowest tenth, 24–27 Nov). With no internet,
-                    // don't leave you in silence after the chime: after 3.5 s, the normal way takes over.
-                    if (withTimeoutOrNull(3_500) { live.connect() } == true) {
-                        EventLog.add("LIVE", "Instant start: Gemini ready ${sincePress()}")
-                        liveSession = live
-                        try {
-                            live.converse()
-                        } finally {
-                            liveSession = null
-                            liveDraft = null // an unconfirmed message is never sent later
+                    var handedOver = false
+                    try {
+                        val chimeMs = Beeper.chime(callAudio = linked)
+                        live.startMic(muteMs = chimeMs + 60) // the chime itself isn't sent
+                        // Gemini usually connects in 1.1 s (1.9 s for the slowest tenth, 24–27 Nov). With no internet,
+                        // don't leave you in silence after the chime: after 3.5 s, the normal way takes over.
+                        if (withTimeoutOrNull(3_500) { live.connect() } == true) {
+                            EventLog.add("LIVE", "Instant start: Gemini ready ${sincePress()}")
+                            liveSession = live
+                            handedOver = true // from here the conversation closes the session itself
+                            try {
+                                live.converse()
+                            } finally {
+                                liveSession = null
+                                liveDraft = null // an unconfirmed message is never sent later
+                            }
+                            return@withAudioFocus
                         }
-                        return@withAudioFocus
+                    } finally {
+                        // Not connected in time, or stopped while connecting (Nova turned off): close the connection
+                        // and the mic it opened. Before 28 Nov, turning Nova off here left the mic recording.
+                        if (!handedOver) live.cancel()
                     }
-                    live.cancel()
                     EventLog.add("LIVE", "Gemini Live didn't connect, so Nova talks the normal way")
                 }
                 val opening = intro // for example a new message: "Shall I read it?"
@@ -2501,7 +2584,11 @@ class NovaService : Service() {
         val ids = parts.indices.map { "lab-$stamp-$it" }
         val lastId = ids.last()
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) {}
+            override fun onStart(utteranceId: String?) = VoiceLevel.heard(0.35f)
+
+            // Each word as it's spoken: her mark pulses with it (the voice engine gives no loudness).
+            override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) =
+                VoiceLevel.heard(0.45f + 0.35f * Random.nextFloat())
 
             override fun onDone(utteranceId: String?) {
                 if (utteranceId == lastId && cont.isActive) cont.resume(true)

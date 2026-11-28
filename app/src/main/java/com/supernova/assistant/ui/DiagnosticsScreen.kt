@@ -66,7 +66,7 @@ fun DiagnosticsScreen(running: Boolean, log: List<LogEntry>, actions: NovaAction
                     )
                     Footnote(
                         "Say it 10 times, a few seconds apart, the way you would on the bike. Nova beeps for each one she " +
-                            "hears, then tells you the count. Missed ones are saved for tuning.",
+                            "hears, then tells you the count. The whole minute is recorded, so every missed one can be checked.",
                     )
                     SectionLabel("Headset")
                     GroupOf(

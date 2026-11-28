@@ -176,7 +176,7 @@ class MainActivity : ComponentActivity() {
                 EmergencyContacts.remove(this, name)
                 refresh()
             },
-            allowOpenMaps = {
+            allowOverOtherApps = {
                 runCatching {
                     startActivity(Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
                 }
@@ -227,6 +227,10 @@ class MainActivity : ComponentActivity() {
             setRideRecorder = { on ->
                 NovaSettings.setRideRecorder(this, on)
                 NovaService.refreshRideRecorder()
+                refresh()
+            },
+            setOnScreen = { on ->
+                NovaSettings.setOnScreen(this, on)
                 refresh()
             },
             chooseVoiceStyle = { style ->
@@ -340,6 +344,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         RedialCatcher.appOnScreen = true
+        NovaService.setAppOnScreen(true) // her home screen shows the supernova: no floating one on top
         refresh()
         MediaWatch.start(applicationContext)
         NovaService.refreshForeground() // location may have been allowed in Android's settings
@@ -353,6 +358,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         RedialCatcher.appOnScreen = false
+        NovaService.setAppOnScreen(false)
         super.onPause()
     }
 
@@ -385,6 +391,7 @@ class MainActivity : ComponentActivity() {
         rideBriefing = NovaSettings.rideBriefing(this),
         headsUps = NovaSettings.headsUps(this),
         rideRecorder = NovaSettings.rideRecorder(this),
+        onScreen = NovaSettings.onScreen(this),
         busyReplyTemplate = NovaSettings.busyReplyTemplate(this) ?: com.supernova.brain.BusyMessage.DEFAULT_TEMPLATE,
         busyReplyPreview = com.supernova.brain.BusyMessage.text(NovaSettings.busyReplyTemplate(this), com.supernova.brain.Facts.name(PhoneMemory(this))),
         liveVoice = NovaSettings.liveVoice(this),
@@ -393,7 +400,7 @@ class MainActivity : ComponentActivity() {
         diary = com.supernova.assistant.core.DiaryStore.entries().filter { it.text.isNotBlank() }.sortedByDescending { it.date }
             .map { it.date.format(java.time.format.DateTimeFormatter.ofPattern("EEE d MMM", java.util.Locale.ENGLISH)) + ": " + it.text },
         aiKeys = (NovaSettings.AI_SERVICES + NovaSettings.TRAFFIC_SERVICE).associateWith { NovaSettings.aiKey(this, it) != null },
-        canOpenMaps = android.provider.Settings.canDrawOverlays(this),
+        overOtherApps = android.provider.Settings.canDrawOverlays(this),
         emergencyContacts = EmergencyContacts.all(this).map { it.name },
     )
 

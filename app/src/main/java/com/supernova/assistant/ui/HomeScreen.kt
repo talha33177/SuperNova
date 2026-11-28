@@ -3,6 +3,7 @@ package com.supernova.assistant.ui
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -25,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.supernova.assistant.R
 import com.supernova.assistant.core.ChatLine
 import com.supernova.assistant.core.NovaSettings
@@ -55,7 +58,7 @@ fun HomeScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth().statusBarsPadding().heightIn(min = 64.dp).padding(start = 20.dp, end = 8.dp),
             ) {
-                NovaMark(state, 20.dp)
+                NovaMark(state, 22.dp, still = true)
                 Spacer(Modifier.width(10.dp))
                 Text("SUPERNOVA", style = MaterialTheme.typography.titleSmall.copy(letterSpacing = MaterialTheme.typography.labelMedium.letterSpacing * 1.6f), modifier = Modifier.weight(1f))
                 IconButton(onClick = onOpenChat) { NovaIcon(R.drawable.ic_chat_bubble, contentDescription = "Chat") }
@@ -104,18 +107,33 @@ private fun Hero(state: NovaState, status: SetupStatus, actions: NovaActions, mo
             detail = "Turn her on to talk hands-free, even with the phone locked in your pocket."
         }
     }
-    Column(modifier.fillMaxWidth().padding(top = 20.dp, bottom = 8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Dot(if (state == NovaState.OFF) scheme.outline else scheme.primary)
-            Spacer(Modifier.width(8.dp))
-            Text(label.uppercase(), style = MaterialTheme.typography.labelMedium, color = if (state == NovaState.OFF) scheme.faint else scheme.primary)
+    Column(modifier.fillMaxWidth().padding(top = 12.dp, bottom = 8.dp)) {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            // Nova herself: her supernova drifts while she waits and moves with the voice in a conversation.
+            // About a third of the width; the headline steps down a little rather than break "Hey Nova" apart
+            // (phones with a larger display size or font have less room).
+            val mark = (maxWidth * 0.36f).coerceIn(100.dp, 140.dp)
+            val display = MaterialTheme.typography.displayMedium
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Dot(if (state == NovaState.OFF) scheme.outline else scheme.primary)
+                        Spacer(Modifier.width(8.dp))
+                        Text(label.uppercase(), style = MaterialTheme.typography.labelMedium, color = if (state == NovaState.OFF) scheme.faint else scheme.primary)
+                    }
+                    Gap(14.dp)
+                    Text(
+                        headline,
+                        style = display,
+                        softWrap = false,
+                        autoSize = TextAutoSize.StepBased(minFontSize = 28.sp, maxFontSize = display.fontSize, stepSize = 1.sp),
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                NovaMark(state, mark)
+            }
         }
-        Gap(14.dp)
-        Row(verticalAlignment = Alignment.Bottom) {
-            Text(headline, style = MaterialTheme.typography.displayMedium, modifier = Modifier.weight(1f))
-            NovaMark(state, 84.dp, Modifier.padding(bottom = 6.dp))
-        }
-        Gap(14.dp)
+        Gap(18.dp)
         Text(detail, style = MaterialTheme.typography.bodyLarge, color = scheme.onSurfaceVariant)
         Gap(26.dp)
         Row(verticalAlignment = Alignment.CenterVertically) {

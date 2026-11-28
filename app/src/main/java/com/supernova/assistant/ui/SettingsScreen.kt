@@ -244,6 +244,20 @@ private fun ListeningPage(status: SetupStatus, actions: NovaActions) {
         GroupOf(
             listOf<@Composable () -> Unit>(
                 {
+                    if (status.overOtherApps) {
+                        SwitchRow(
+                            "Show Nova on screen", status.onScreen, actions.setOnScreen,
+                            summary = "With the phone unlocked, her supernova appears at the bottom while you talk, like Siri. Tap it to stop her.",
+                        )
+                    } else {
+                        ListRow(
+                            "Show Nova on screen",
+                            summary = "Needs “Display over other apps”",
+                            summaryColor = MaterialTheme.colorScheme.error,
+                        ) { SecondaryButton("Allow", actions.allowOverOtherApps, compact = true) }
+                    }
+                },
+                {
                     SwitchRow(
                         "Full greeting every time", status.fullGreeting, actions.setFullGreeting,
                         summary = "Off: a full hello once a day, then she just listens.",
@@ -438,13 +452,13 @@ private fun MapsPage(status: SetupStatus, actions: NovaActions) {
                 {
                     ListRow(
                         "Open Maps while locked",
-                        summary = if (status.canOpenMaps) "Allowed" else "Needs “Display over other apps”",
-                        summaryColor = if (status.canOpenMaps) MaterialTheme.colorScheme.good else MaterialTheme.colorScheme.error,
+                        summary = if (status.overOtherApps) "Allowed" else "Needs “Display over other apps”",
+                        summaryColor = if (status.overOtherApps) MaterialTheme.colorScheme.good else MaterialTheme.colorScheme.error,
                     ) {
-                        if (status.canOpenMaps) {
+                        if (status.overOtherApps) {
                             NovaIcon(R.drawable.ic_check, tint = MaterialTheme.colorScheme.good)
                         } else {
-                            SecondaryButton("Allow", actions.allowOpenMaps, compact = true)
+                            SecondaryButton("Allow", actions.allowOverOtherApps, compact = true)
                         }
                     }
                 },

@@ -23,6 +23,8 @@ data class SetupStatus(
     val rideBriefing: Boolean,
     val headsUps: Boolean,
     val rideRecorder: Boolean,
+    /** Nova's supernova floats at the bottom of the screen while you talk to her with the phone unlocked. */
+    val onScreen: Boolean,
     /** Your busy-message wording ({name} = your name), and how it reads now. */
     val busyReplyTemplate: String,
     val busyReplyPreview: String,
@@ -32,8 +34,8 @@ data class SetupStatus(
     val memoryFacts: List<String>,
     /** Nova's diary, newest first ("Fri 27 Nov: …"). */
     val diary: List<String>,
-    /** Nova may open Google Maps from the background ("Display over other apps"). */
-    val canOpenMaps: Boolean,
+    /** Android lets Nova display over other apps: to open Google Maps from the background, and to float on screen. */
+    val overOtherApps: Boolean,
     /** Your emergency contacts' names, in the order Nova alerts them. */
     val emergencyContacts: List<String>,
     val voiceStyle: String,
@@ -69,6 +71,7 @@ class NovaActions(
     val setRideBriefing: (Boolean) -> Unit,
     val setHeadsUps: (Boolean) -> Unit,
     val setRideRecorder: (Boolean) -> Unit,
+    val setOnScreen: (Boolean) -> Unit,
     /** Saves your busy-message wording; null puts back the default. */
     val saveBusyReply: (String?) -> Unit,
     val setLiveVoice: (Boolean) -> Unit,
@@ -80,7 +83,7 @@ class NovaActions(
     val sendChat: (String) -> Unit,
     /** Deletes the saved conversation (what Nova remembers of earlier conversations). */
     val clearChat: () -> Unit,
-    val allowOpenMaps: () -> Unit,
+    val allowOverOtherApps: () -> Unit,
     val removeEmergencyContact: (String) -> Unit,
     /** Opens Google's screen for downloading more voices. */
     val getMoreVoices: () -> Unit,
