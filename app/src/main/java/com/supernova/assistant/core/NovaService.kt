@@ -712,6 +712,7 @@ class NovaService : Service() {
                     .also { wakeListener = it }
                     .also { it.onSilentMic = { mainHandler.post { if (checkMicAfterRestart && !inPhoneCall()) onMicBlocked() } } }
                     .also { it.onMicQuality = { narrowband -> mainHandler.post { onMicMeasured(narrowband) } } }
+                    .also { it.onPhoneMicQuality = { thin -> mainHandler.post { onPhoneMicMeasured(thin) } } }
             listener.micName = if (linked) "the headset mic" else "the phone mic"
             listener.start()
             showWakeStatus(
@@ -729,6 +730,23 @@ class NovaService : Service() {
      * (WakeMicPolicy.afterMeasure): reopen a bad link, stay on a headset that can do full quality, or use
      * the phone's mic for the rest of this connection with one that never could.
      */
+    /** The phone's own mic came up in phone-call quality, so "Hey Nova" listens with its plain mic until Nova is off. */
+    private var phoneMicPlainAuto = false
+
+    /**
+     * After each start on the phone's own mic: its call-processed source sometimes comes back in phone-call
+     * quality after a conversation (28 Nov, measured on the user's missed "Hey Nova"), and then the detector
+     * can't hear anyone. The plain mic (VOICE_RECOGNITION) has no call processing; it loses the echo
+     * canceller, which only matters for music from the phone's own speaker.
+     */
+    private fun onPhoneMicMeasured(thin: Boolean) {
+        val listener = wakeListener ?: return
+        if (!thin || listener.plainPhoneMic || wakeOnHeadset || wakeCount != null) return
+        phoneMicPlainAuto = true
+        EventLog.add("WAKE", "The phone's mic came up in phone-call quality, which \"Hey Nova\" can't hear: listening with its plain mic instead")
+        usePlainPhoneMic(true)
+    }
+
     private fun onMicMeasured(narrowband: Boolean) {
         val name = helmet.micLinkDeviceName() ?: return
         val record = NovaSettings.micRecord(this, name)
@@ -1100,6 +1118,7 @@ class NovaService : Service() {
         mainHandler.removeCallbacks(rideWatch)
         mainHandler.removeCallbacks(wakeCountOver)
         if (wakeCount != null) WakeTestRecorder.stop(filesDir)?.let { EventLog.add("TEST", "\"Hey Nova\" test stopped early: $it") }
+        phoneMicPlainAuto = false
         wakeCount = null
         rideRecorder.stop()
         stopWatchingScreen()
@@ -1302,7 +1321,7 @@ class NovaService : Service() {
             "\"Hey Nova\" test${if (plain) " with the plain phone mic" else ""}: heard it ${count.heard} times in a minute" +
                 (recording?.let { " (everything the mic heard: $it)" } ?: ""),
         )
-        if (plain) usePlainPhoneMic(false) // back to the usual mic
+        if (plain != phoneMicPlainAuto) usePlainPhoneMic(phoneMicPlainAuto) // back to the mic it measured best
         if (!_running.value) return
         val times = if (count.heard == 1) "once" else "${count.heard} times"
         scope.launch {

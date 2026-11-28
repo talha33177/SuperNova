@@ -67,6 +67,15 @@ class WakeWordListener(private val context: Context, private val onWake: (String
     @Volatile
     var onMicQuality: ((narrowband: Boolean) -> Unit)? = null
 
+    /**
+     * Called (once per start) with the phone's own mic measured quality, true for phone-call quality. On 28 Nov
+     * its call-processed source came back that way after a conversation: the user's clear "Hey Nova" (a speech
+     * recognizer wrote "hey nova") had 0.2–0.6 % of its energy above 4 kHz, and the detector missed it at every
+     * setting, while room sound through the same mic had 2–40 %.
+     */
+    @Volatile
+    var onPhoneMicQuality: ((narrowband: Boolean) -> Unit)? = null
+
     fun start() {
         if (listening) return
         listening = true
@@ -140,7 +149,8 @@ class WakeWordListener(private val context: Context, private val onWake: (String
         var levelPeak = 0
         var levelSum = 0.0
         var levelCount = 0
-        val quality = if (headset) com.supernova.brain.audio.Bandwidth() else null
+        // Every start: is the mic full quality? Phone-call quality can't be recognised (see Bandwidth).
+        val quality = com.supernova.brain.audio.Bandwidth()
         recorder.startRecording()
         EventLog.add(
             "WAKE",
@@ -173,12 +183,23 @@ class WakeWordListener(private val context: Context, private val onWake: (String
                 levelCount += read
                 // Her mark, if it's on screen, ripples a little when the mic hears you, even before "Hey Nova".
                 VoiceLevel.heard(0.6f * VoiceLevel.fromRms(kotlin.math.sqrt((levelSum - sumBefore) / read)))
-                // Through a headset: is its mic full quality? Phone-call quality can't be recognised (see Bandwidth).
-                if (quality != null && !quality.decided) {
+                // Measured on the first 1.5 s of sound (speech, or anything loud): the path's quality, whoever talks.
+                if (!quality.decided) {
                     quality.add(chunk, read)
                     if (quality.decided) {
-                        EventLog.add("WAKE", "Headset mic quality: ${"%.3f".format(quality.highShare * 100)} % above 4 kHz (${if (quality.narrowband) "phone-call quality" else "full quality"})")
-                        onMicQuality?.invoke(quality.narrowband)
+                        val share = "%.3f".format(quality.highShare * 100)
+                        if (headset) {
+                            EventLog.add("WAKE", "Headset mic quality: $share % above 4 kHz (${if (quality.narrowband) "phone-call quality" else "full quality"})")
+                            onMicQuality?.invoke(quality.narrowband)
+                        } else {
+                            // The phone's mic has a stricter line than headsets (see PHONE_NARROWBAND_BELOW).
+                            val thin = quality.highShare < PHONE_NARROWBAND_BELOW
+                            EventLog.add(
+                                "WAKE",
+                                "Phone mic quality (${if (plain) "plain" else "call processing"}): $share % above 4 kHz (${if (thin) "phone-call quality" else "full quality"})",
+                            )
+                            onPhoneMicQuality?.invoke(thin)
+                        }
                     }
                 }
                 if (levelCount >= SAMPLE_RATE * 20) { // every 20 seconds: how loud the mic is
@@ -230,7 +251,7 @@ class WakeWordListener(private val context: Context, private val onWake: (String
             }
         } finally {
             echoCanceller?.release()
-            saveRecent(recent, recentAt, recentFull)
+            saveRecent(recent, recentAt, recentFull, asHit = heard != null)
             recorder.stop()
             recorder.release()
             stream.release()
@@ -252,7 +273,7 @@ class WakeWordListener(private val context: Context, private val onWake: (String
      * Saves the last 10 seconds the detector heard as files/wake-last.wav, so a missed "Hey Nova"
      * can be checked: was it loud enough, was the audio clear?
      */
-    private fun saveRecent(recent: ShortArray, at: Int, full: Boolean, asMiss: Boolean = false) {
+    private fun saveRecent(recent: ShortArray, at: Int, full: Boolean, asMiss: Boolean = false, asHit: Boolean = false) {
         runCatching {
             val samples = if (full) recent.copyOfRange(at, recent.size) + recent.copyOfRange(0, at) else recent.copyOfRange(0, at)
             if (samples.isEmpty()) return
@@ -262,6 +283,13 @@ class WakeWordListener(private val context: Context, private val onWake: (String
             data.put("data".toByteArray()).putInt(samples.size * 2)
             samples.forEach { data.putShort(it) }
             java.io.File(context.filesDir, "wake-last.wav").writeBytes(data.array())
+            // Each catch too (the last 5), to compare what the mic gave when "Hey Nova" worked with when it didn't.
+            if (asHit) {
+                val name = "wake-hit-" + java.text.SimpleDateFormat("HHmmss", java.util.Locale.US).format(java.util.Date()) + ".wav"
+                java.io.File(context.filesDir, name).writeBytes(data.array())
+                context.filesDir.listFiles { f -> f.name.startsWith("wake-hit-") }.orEmpty()
+                    .sortedByDescending { it.lastModified() }.drop(MISSES_KEPT).forEach { it.delete() }
+            }
             if (asMiss) {
                 val name = "wake-miss-" + java.text.SimpleDateFormat("HHmmss", java.util.Locale.US).format(java.util.Date()) + ".wav"
                 java.io.File(context.filesDir, name).writeBytes(data.array())
@@ -305,6 +333,13 @@ class WakeWordListener(private val context: Context, private val onWake: (String
 
         /** Recent "loud speech, no Hey Nova" clips kept on the phone (10 s each, about 320 KB). */
         const val MISSES_KEPT = 5
+
+        /**
+         * The phone's own mic counts as phone-call quality below this share of energy above 4 kHz: its thin state
+         * measured 0.16–0.56 % (28 Nov), room sound through it 2–40 %; headsets use Bandwidth's 0.2 % (R-01 1.36 %,
+         * HOCO 0.016 %). A false alarm only moves "Hey Nova" to the plain mic, which detectors normally use.
+         */
+        const val PHONE_NARROWBAND_BELOW = 0.008
 
         /** A 100 ms chunk with a peak above this (about -35 dBFS) counts as speech for saving misses. */
         const val LOUD_PEAK = 580

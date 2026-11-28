@@ -25,7 +25,7 @@ public class VariantTest {
                     .setJoiner(kws + "/joiner-epoch-12-avg-2-chunk-16-left-64.onnx").build())
                 .setTokens(kws + "/tokens.txt").setModelType("zipformer2").setNumThreads(1).setProvider("cpu").build())
             .setKeywordsFile(kws + "/keywords.txt").setKeywordsScore(1.5f).setKeywordsThreshold(0.25f)
-            .setNumTrailingBlanks(1).setMaxActivePaths(4).build());
+            .setNumTrailingBlanks(1).setMaxActivePaths(Integer.parseInt(System.getProperty("paths", "4"))).build());
         List<String> phrases = new ArrayList<>(), pos = new ArrayList<>(), neg = new ArrayList<>();
         List<String> target = phrases;
         for (int i = 1; i < a.length; i++) {
