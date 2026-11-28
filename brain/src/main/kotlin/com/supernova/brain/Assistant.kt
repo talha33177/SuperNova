@@ -139,6 +139,15 @@ class Assistant(
         pending = Pending.OfferCallBack(call)
     }
 
+    /**
+     * You declined a call with "no, I'm riding": the busy text for [caller], read out with "Shall I send it?",
+     * and sent only after a clear yes, the same as after a missed call.
+     */
+    fun busyTextFor(caller: Caller): NovaReply {
+        lastTurn = clock()
+        return busyTextTo(caller, null)
+    }
+
     private val history = ArrayDeque<ChatMessage>()
     private var lastTurn: LocalDateTime? = null
 
@@ -411,6 +420,7 @@ class Assistant(
             ask(command.copy(contact = c.name, number = c.number), "Send your location to ${c.name}?")
         }
         is Command.Weather -> NovaReply("", listOf(command))
+        is Command.WebSearch -> NovaReply("", listOf(command)) // the phone searches and says what it found
         // "home" and "the office" come from what you told Nova; the phone does the rest and says how it went.
         Command.StopNavigation -> NovaReply("", listOf(command)) // the phone stops Google Maps and says how it went
         is Command.Navigate -> NovaReply("", listOf(Command.Navigate(Facts.place(memory, command.place))), endsConversation = true)

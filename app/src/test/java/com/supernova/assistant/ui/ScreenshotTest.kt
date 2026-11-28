@@ -111,7 +111,7 @@ class ScreenshotTest {
 
     @Test
     fun settingsPages() {
-        for (page in listOf(SettingsPage.LISTENING, SettingsPage.VOICE, SettingsPage.RIDING, SettingsPage.MEMORY, SettingsPage.AI, SettingsPage.EMERGENCY)) {
+        for (page in listOf(SettingsPage.LISTENING, SettingsPage.VOICE, SettingsPage.RIDING, SettingsPage.CALLS, SettingsPage.MEMORY, SettingsPage.AI, SettingsPage.EMERGENCY)) {
             shoot("settings-${page.name.lowercase()}", tall = true) { settingsPage(page) }
         }
     }

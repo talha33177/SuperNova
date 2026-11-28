@@ -239,14 +239,30 @@ object LocalParser {
         ) { m -> Command.Navigate(m.named("place")?.removePrefix("the ")?.trim() ?: return@Rule null) },
         Rule("(?:take me|navigate|let's go|lets go|go) (?<place>home)") { m -> Command.Navigate("home") },
 
-        // Weather
-        Rule("(?:$WHAT the )?weather(?: like)?(?: today| now| outside)?(?: in (?<place>.+?))?(?: today| now)?") { m ->
-            Command.Weather(m.named("place"))
+        // Weather: now and today, one day ("tomorrow", "on Friday"), or the week
+        Rule(
+            "(?:$WHAT the )?(?:weather|forecast|weather forecast)(?: like)?(?: going to be(?: like)?)?(?: ${weatherDay("day")}| now| outside)?" +
+                "(?: in (?<place>.+?))?(?: ${weatherDay("day2")}| now)?",
+        ) { m -> weather(m) },
+        Rule("how(?:'s| is| will) the weather(?: be)?(?: ${weatherDay("day")}| outside| now)?(?: in (?<place>.+?))?(?: ${weatherDay("day2")})?") { m ->
+            weather(m)
         },
-        Rule("how(?:'s| is) the weather(?: today| outside| now)?(?: in (?<place>.+?))?") { m ->
-            Command.Weather(m.named("place"))
+        Rule("what will the weather be(?: like)?(?: ${weatherDay("day")})?(?: in (?<place>.+?))?(?: ${weatherDay("day2")})?") { m -> weather(m) },
+        Rule("(?:$WHAT )?(?:the )?${weatherDay("day")}(?:'s|s)? (?:weather|forecast)(?: like)?(?: in (?<place>.+?))?") { m -> weather(m) },
+        Rule(
+            "(?:is it|will it|is there)(?: going to)? (?:rain(?:ing)?|be (?:a )?(?:hot|cold|warm|warmer|colder|cooler|hotter|sunny|cloudy|rainy|windy)(?: day)?)" +
+                "(?: ${weatherDay("day")})?(?: in (?<place>.+?))?(?: ${weatherDay("day2")})?",
+        ) { m -> weather(m) },
+
+        // Searching the web ("look up the weather in Dhaka" is still the weather). Longest phrases first.
+        Rule(
+            "(?:search the (?:web|internet|net) for|search (?:on )?google for|search online for|do a (?:google )?search for|search for|" +
+                // At least 6 letters, so a pause after "search for the" doesn't end the listening as a full request.
+                "search|google|look up|find out|check online)(?: about| for| on)? (?<query>.{6,})",
+        ) { m ->
+            val query = m.named("query") ?: return@Rule null
+            LooseParser.parseConfident(query) ?: Command.WebSearch(query)
         },
-        Rule("(?:is it|will it)(?: going to)? rain(?:ing)?(?: today)?") { Command.Weather() },
 
         // Notes
         Rule("(?:take|make|save|add) a note(?: that)?:? (?<text>.+)") { m -> Command.SaveNote(m.named("text") ?: return@Rule null) },
@@ -292,6 +308,18 @@ object LocalParser {
             else -> null
         }
         return Command.Call(name, sim)
+    }
+
+    /** A day for the weather, as a named group: "tomorrow", "on Friday", "for the week", "the next 7 days". */
+    private fun weatherDay(group: String) =
+        "(?:for |on )?(?<$group>today|tonight|tomorrow|(?:the )?day after tomorrow|this week|next week|the week|this weekend|the weekend|" +
+            "(?:the )?next (?:few|couple of|7|seven) days|(?:this |next )?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))"
+
+    /** The weather command: "today" and "tonight" are just today; any week or "days" phrase is the week. */
+    private fun weather(m: MatchResult): Command {
+        val day = (m.named("day") ?: m.named("day2"))?.lowercase()?.takeUnless { it == "today" || it == "tonight" }
+        val week = day != null && Regex("\\b(?:week|weekend|days)\\b").containsMatchIn(day)
+        return Command.Weather(m.named("place"), if (week) "week" else day)
     }
 
     /** A calendar question about the day it names ("on Monday" becomes "monday"), or what's coming up. */

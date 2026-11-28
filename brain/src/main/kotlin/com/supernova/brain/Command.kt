@@ -24,7 +24,14 @@ sealed interface Command {
     /** Cancels all reminders and timers. */
     data object CancelReminders : Command
     data class ShareLocation(val contact: String, val number: String? = null) : Command
-    data class Weather(val place: String? = null) : Command
+    /**
+     * The weather where you are, or in [place]: now and today, or for one [day] ("tomorrow", a weekday,
+     * YYYY-MM-DD) or the week ("week"). See WeatherWords.forDay.
+     */
+    data class Weather(val place: String? = null, val day: String? = null) : Command
+
+    /** "Search for …", or a question only the web can answer (news, scores, prices): see search.WebSearch. */
+    data class WebSearch(val query: String) : Command
 
     /** "Take me to Gulshan": turn-by-turn directions in Google Maps. */
     data class Navigate(val place: String) : Command

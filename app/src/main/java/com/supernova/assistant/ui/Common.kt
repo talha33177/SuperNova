@@ -41,6 +41,9 @@ data class SetupStatus(
     val voiceStyle: String,
     /** AI service ("Groq", "Gemini", "OpenRouter") to whether a key is saved for it. */
     val aiKeys: Map<String, Boolean>,
+    /** "Should I answer?" after saying who's calling, and whether Android lets Nova take or decline phone calls. */
+    val answerCallsByVoice: Boolean = true,
+    val canAnswerCalls: Boolean = true,
 ) {
     /** The things Nova can't work properly without. */
     val essentialsDone: Boolean get() = missingPermissions.isEmpty() && notificationAccess && batteryUnrestricted
@@ -95,5 +98,8 @@ class NovaActions(
     val musicPrevious: () -> Unit,
     val musicPlayPause: () -> Unit,
     val musicNext: () -> Unit,
+    val setAnswerCallsByVoice: (Boolean) -> Unit = {},
+    /** Shares Nova's event log as a file, through the app you pick (WhatsApp, email…). */
+    val sendReport: () -> Unit = {},
 )
 

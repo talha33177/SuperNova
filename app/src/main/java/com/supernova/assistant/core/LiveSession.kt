@@ -554,8 +554,17 @@ class LiveSession(
         tool("set_volume", "Turn the volume up or down.", Triple("direction", "up or down", true), enums = mapOf("direction" to listOf("up", "down")))
         tool(
             "get_weather",
-            "Get today's weather. Without a place it uses the user's current location automatically: never ask where they are.",
+            "Get the weather: now and today, or the forecast for tomorrow, another day or the next 7 days. Without a place it " +
+                "uses the user's current location automatically: never ask where they are.",
             Triple("place", "A city or area, ONLY if the user named one", false),
+            Triple("day", "Leave it out for now and today; tomorrow, a weekday like friday, YYYY-MM-DD, or week", false),
+        )
+        tool(
+            "web_search",
+            "Search the web for anything you don't know for sure or that changes: news, sports scores, prices, opening hours, " +
+                "people, places, events. Returns what the web says; tell the user in your own words.",
+            Triple("query", "What to search for, with the names, place and date that matter", true),
+            blocking = true,
         )
         tool("set_reminder", "Set a reminder. Give minutes_from_now or time.", Triple("text", "What to remind about", true), Triple("minutes_from_now", "Minutes from now", false), Triple("time", "24-hour HH:MM", false), ints = setOf("minutes_from_now"))
         tool("set_timer", "Start a countdown timer.", Triple("minutes", "How many minutes", true), ints = setOf("minutes"))

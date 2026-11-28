@@ -44,8 +44,8 @@ object LooseParser {
                 !has("add", "create", "make", "set", "book", "new", "put", "move", "cancel", "delete", "remind", "reminder", "call", "text", "message", "tell") ->
                 Command.CheckCalendar(day(text, words))
             has("battery", "charge", "charging") -> Command.TellBattery
-            has("weather", "rain", "raining", "forecast", "temperature", "umbrella", "raincoat", "sunny", "cloudy") ->
-                Command.Weather(weatherPlace.find(text)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotEmpty() }?.let(::titleCase))
+            has("weather", "rain", "raining", "forecast", "temperature", "umbrella", "raincoat", "sunny", "cloudy") ||
+                (has("warmer", "colder", "hotter", "cooler") && day(text, words) != null) -> weather(text, words)
             has("time") && has("what", "what's", "whats", "tell", "current", "now", "is") && !has("remind") -> Command.TellTime
             has("date") || says("what day", "which day", "day is it", "day today") -> Command.TellDate
             has("messages", "message", "texts", "sms", "whatsapp") && has("read", "any", "new", "check", "got", "have", "who") ->
@@ -89,7 +89,23 @@ object LooseParser {
         }
     }
 
-    private val weatherPlace = Regex("\\b(?:in|at|for) ([a-z' ]+?)(?: today| tomorrow| now| right now| like)?$")
+    /** The weather where you are or in a place, for now and today, one day ("tomorrow", "friday") or the week. */
+    private fun weather(text: String, words: Set<String>): Command {
+        val week = weekWords.containsMatchIn(text)
+        val day = if (week) "week" else day(text, words)?.takeUnless { it == "today" || it == "next" }
+        // The place is what's left after "in", "at" or "for" once the day words are gone ("for tomorrow in sylhet").
+        val withoutDays = text.replace(dayWords, " ").replace(Regex("\\s+"), " ").trim()
+        val place = weatherPlace.find(withoutDays)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotEmpty() }
+        return Command.Weather(place?.let(::titleCase), day)
+    }
+
+    private val weekWords = Regex("\\b(?:this week|next week|the week|weekend|next (?:few|7|seven|couple of) days|coming days)\\b")
+    private val dayWords = Regex(
+        "\\b(?:for |on )?(?:the )?(?:day after tomorrow|tomorrow|today|tonight|this week|next week|week|weekend|" +
+            "next (?:few|7|seven|couple of) days|coming days|(?:next |this )?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))\\b",
+    )
+
+    private val weatherPlace = Regex("\\b(?:in|at|for) ([a-z' ]+?)(?: today| tomorrow| now| right now| like| this week| next week)?$")
 
     private val notAName = setOf(
         "call", "calling", "ring", "dial", "phone", "make", "give", "a", "an", "the", "to", "please", "can", "could",

@@ -91,6 +91,10 @@ import com.supernova.brain.audio.WakeSituation
 import com.supernova.brain.CallWords
 import com.supernova.brain.Caller
 import com.supernova.brain.MissedCall
+import com.supernova.brain.CallReplies
+import com.supernova.brain.CallReply
+import com.supernova.brain.search.WebSearch
+import java.time.LocalDate
 import java.time.LocalDateTime
 import com.supernova.brain.ReminderTime
 import com.supernova.brain.weather.WeatherClient
@@ -1752,7 +1756,11 @@ class NovaService : Service() {
             starts their music app. Don't ask what to play first.
             To stop Google Maps directions, call stop_navigation. To call family ("call my mother"), pass the word
             they used (mother); the phone finds the contact.
-            Weather: just call get_weather; it already knows where the user is, so never ask for their location.
+            Weather: just call get_weather; it already knows where the user is, so never ask for their location. For
+            tomorrow, another day or the coming week, pass day (tomorrow, friday, week): the phone has 7 days of forecast.
+            For anything you don't know for sure or that changes (news, sports scores, prices, opening hours, people,
+            places, events), call web_search and answer from what it returns, in your own words. Never say you can't
+            look things up or search online: you can.
             Sending a text, a reply, the busy message or the user's location takes two steps: call the action, read
             out word for word the exact message and recipient it gives you, ask "Shall I send it?", and call it again
             only after a clear yes. Never say it was sent until the action says so.
@@ -1972,14 +1980,15 @@ class NovaService : Service() {
             command is Command.Navigate || command is Command.Traffic || command == Command.StopNavigation ||
             command == Command.ReadNotes || command == Command.DeleteNotes || command is Command.CancelReminder ||
             command is Command.AddEmergencyContact || command == Command.Sos || command == Command.WhoCalled ||
-            command is Command.Recall || command is Command.CheckCalendar
+            command is Command.Recall || command is Command.CheckCalendar || command is Command.WebSearch
 
     private suspend fun answerRightAway(command: Command): String = when (command) {
         Command.TellBattery -> {
             val level = getSystemService(BatteryManager::class.java).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
             "Battery is at $level percent."
         }
-        is Command.Weather -> weatherReport(command.place)
+        is Command.Weather -> weatherReport(command.place, command.day)
+        is Command.WebSearch -> searchTheWeb(command.query)
         Command.ReadMessages -> readMessages()
         is Command.Reply -> sendReply(command.text)
         is Command.SendBusyReply -> sendBusyReply(command.note)
@@ -2341,7 +2350,8 @@ class NovaService : Service() {
         if (!_running.value || !NovaSettings.announceCalls(this) || helmet.connectedHeadsets().isEmpty()) return
         if (testJob?.isActive == true) return // in a conversation: the call takes over anyway
         val engine = tts?.takeIf { ttsReady } ?: return
-        val text = CallWords.incoming(caller, app)
+        val ask = canAnswerByVoice(app)
+        val text = if (ask) CallWords.incomingAsk(caller, app) else CallWords.incoming(caller, app)
         val attributes = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
@@ -2353,8 +2363,132 @@ class NovaService : Service() {
             return
         }
         engine.setAudioAttributes(attributes)
-        engine.speak(Facts.forSpeech(assistant.memory, text), TextToSpeech.QUEUE_FLUSH, null, "call-${System.nanoTime()}")
         addChat(fromNova = true, text, note = true)
+        if (ask) {
+            offerToAnswer(engine, text, caller, app)
+        } else {
+            engine.speak(Facts.forSpeech(assistant.memory, text), TextToSpeech.QUEUE_FLUSH, null, "call-${System.nanoTime()}")
+        }
+    }
+
+    /**
+     * Nova can ask "Should I answer?": it's on in Settings, the headset has a mic, and Android lets her take the
+     * call (phone calls: the Answer phone calls permission; app calls: their notification's Answer button).
+     */
+    private fun canAnswerByVoice(app: String?): Boolean =
+        NovaSettings.answerCallsByVoice(this) && helmet.hasMicLinkTarget() &&
+            if (app == null) checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED else CallWatch.appCallRinging()
+
+    /** A call you declined by voice (and when): its missed-call follow-up stays quiet, or offers the busy text. */
+    private var declinedByVoice: CallReply? = null
+    private var declinedAt = 0L
+
+    /**
+     * "Ammu is calling. Should I answer, yes or no?" over the ring, then up to 7 s of listening through the
+     * headset's mic. Yes takes the call, no declines it ("no, I'm riding" then offers the busy text). Anything
+     * else, or silence, leaves it ringing for the headset's button. The mic link closes before the call is
+     * taken, because the call needs the headset's call audio and Android its own audio mode.
+     */
+    private fun offerToAnswer(engine: TextToSpeech, question: String, caller: Caller, app: String?) {
+        wakeJob?.cancel()
+        testJob = scope.launch {
+            _talking.value = true
+            try {
+                withTimeoutOrNull(8_000) { speak(engine, Facts.forSpeech(assistant.memory, question)) }
+                if (!stillRinging(app)) return@launch
+                withContext(Dispatchers.IO) { wakeListener?.stop() }
+                wakeOnHeadset = false
+                if (!helmet.openMicLink()) {
+                    EventLog.add("CALL", "The headset's mic link didn't open while it rang, so the headset's button answers")
+                    return@launch
+                }
+                val guesses = try {
+                    delay(SPEECH_TAIL_MS)
+                    EventLog.add("CALL", "Listening for yes or no through the headset")
+                    // Stops at once if the call is answered with the button, or stops ringing.
+                    coroutineScope {
+                        val listening = async { withTimeoutOrNull(7_000) { listenOnce(null) }.orEmpty() }
+                        val watch = launch {
+                            while (stillRinging(app)) delay(200)
+                            listening.cancel()
+                        }
+                        runCatching { listening.await() }.getOrDefault(emptyList()).also { watch.cancel() }
+                    }
+                } finally {
+                    helmet.closeMicLink()
+                }
+                val reply = CallReplies.fromGuesses(guesses)
+                EventLog.add(
+                    "CALL",
+                    "Heard ${guesses.firstOrNull()?.let { "\"$it\"" } ?: "nothing"}" +
+                        (if (guesses.size > 1) " (or: ${guesses.drop(1).joinToString(" | ")})" else "") +
+                        ": ${reply?.name?.lowercase() ?: "no clear yes or no, so it rings on"}",
+                )
+                if (reply == null) return@launch
+                addChat(fromNova = false, guesses.first())
+                if (!stillRinging(app)) {
+                    EventLog.add("CALL", "It stopped ringing before the answer")
+                    return@launch
+                }
+                when (reply) {
+                    CallReply.ANSWER -> takeCall(app)
+                    CallReply.DECLINE, CallReply.DECLINE_BUSY -> declineCall(app, caller, busy = reply == CallReply.DECLINE_BUSY)
+                }
+            } finally {
+                _talking.value = false
+                testJob = null
+                updateWakeListening()
+            }
+        }
+    }
+
+    private fun stillRinging(app: String?): Boolean =
+        if (app == null) ringingSince > 0 && callState == TelephonyManager.CALL_STATE_RINGING else CallWatch.appCallRinging()
+
+    private fun takeCall(app: String?) {
+        if (app != null) {
+            EventLog.add("CALL", if (CallWatch.pressAppCallButton(answer = true)) "Answered the $app call" else "Couldn't press the $app call's Answer button")
+            return
+        }
+        if (checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) != PackageManager.PERMISSION_GRANTED) return
+        try {
+            // Deprecated in favour of being the phone app, but still how any other app takes a ringing call.
+            @Suppress("DEPRECATION")
+            getSystemService(TelecomManager::class.java).acceptRingingCall()
+            EventLog.add("CALL", "Answered the call")
+        } catch (e: SecurityException) {
+            EventLog.add("CALL", "Couldn't answer the call: ${e.message}")
+        }
+    }
+
+    private fun declineCall(app: String?, caller: Caller, busy: Boolean) {
+        declinedByVoice = if (busy) CallReply.DECLINE_BUSY else CallReply.DECLINE
+        declinedAt = SystemClock.elapsedRealtime()
+        if (app != null) {
+            val pressed = CallWatch.pressAppCallButton(answer = false)
+            EventLog.add("CALL", if (pressed) "Declined the $app call" else "Couldn't press the $app call's Decline button")
+            // An app call leaves no call log entry to follow up from, so the busy text is offered from here.
+            if (pressed && busy) mainHandler.postDelayed({ offerBusyText(MissedCall(caller, LocalDateTime.now(), app)) }, 2_000)
+            return
+        }
+        if (checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) != PackageManager.PERMISSION_GRANTED) return
+        val ended = try {
+            @Suppress("DEPRECATION")
+            getSystemService(TelecomManager::class.java).endCall()
+        } catch (e: SecurityException) {
+            EventLog.add("CALL", "Couldn't decline the call: ${e.message}")
+            false
+        }
+        // When it stops ringing, the missed-call follow-up (offerCallBack) sees it was declined.
+        EventLog.add("CALL", if (ended) "Declined the call" else "Android didn't decline the call")
+    }
+
+    /** After "no, I'm riding": the busy text for the caller, read out and sent only after a clear yes. */
+    private fun offerBusyText(missed: MissedCall) {
+        lastMissed = missed
+        callContextAt = SystemClock.elapsedRealtime()
+        if (!_running.value || helmet.connectedHeadsets().isEmpty() || inPhoneCall() || testJob?.isActive == true) return
+        greet(intro = assistant.busyTextFor(missed.caller).speech)
     }
 
     private fun isBluetoothOutput(device: AudioDeviceInfo) =
@@ -2388,6 +2522,14 @@ class NovaService : Service() {
     private fun offerCallBack(missed: MissedCall) {
         lastMissed = missed
         callContextAt = SystemClock.elapsedRealtime()
+        val declined = declinedByVoice?.takeIf { SystemClock.elapsedRealtime() - declinedAt < 60_000 }
+        declinedByVoice = null
+        if (declined != null) {
+            // You said no to it a moment ago: no "you missed a call", just the busy text if you asked for it.
+            EventLog.add("CALL", "Declined by voice: a ${missed.app ?: "phone"} call from ${missed.caller.spoken}")
+            if (declined == CallReply.DECLINE_BUSY) offerBusyText(missed)
+            return
+        }
         EventLog.add("CALL", "Missed a ${missed.app ?: "phone"} call from ${missed.caller.spoken}")
         if (!_running.value || !NovaSettings.announceCalls(this)) return
         if (helmet.connectedHeadsets().isEmpty() || inPhoneCall() || testJob?.isActive == true) return
@@ -2436,19 +2578,21 @@ class NovaService : Service() {
     }
 
     /** Today's weather where you are, or in the place you named, from Open-Meteo (free, no key). */
-    private suspend fun weatherReport(place: String?): String = try {
-        withTimeoutOrNull(15_000) { lookUpWeather(place) } ?: NO_WEATHER
+    private suspend fun weatherReport(place: String?, day: String? = null): String = try {
+        withTimeoutOrNull(15_000) { lookUpWeather(place, day) } ?: NO_WEATHER
     } catch (e: IOException) {
         EventLog.add("WEATHER", "Couldn't reach the weather service: ${e.message}")
         "I couldn't reach the weather service. Check your internet connection."
     }
 
-    private suspend fun lookUpWeather(place: String?): String {
+    /** Now and today, or [day]'s forecast ("tomorrow", "friday", "week"): see WeatherWords.forDay. */
+    private suspend fun lookUpWeather(place: String?, day: String?): String {
+        val today = LocalDate.now()
         if (place != null) {
             val found = weather.findPlace(place) ?: return "Sorry, I couldn't find a place called $place."
-            val today = weather.forecast(found.latitude, found.longitude) ?: return NO_WEATHER
-            EventLog.add("WEATHER", "${found.name}: $today")
-            return WeatherWords.describe(today, found.name)
+            val forecast = weather.forecast(found.latitude, found.longitude) ?: return NO_WEATHER
+            EventLog.add("WEATHER", "${found.name}${day?.let { ", for $it" } ?: ""}: ${forecast.copy(days = emptyList())}, ${forecast.days.size} days")
+            return WeatherWords.forDay(forecast, day, today, found.name)
         }
         if (!PhoneLocation.hasPermission(this)) {
             EventLog.add("WEATHER", "No location permission")
@@ -2465,12 +2609,33 @@ class NovaService : Service() {
             "Location from ${here.provider}, about ${here.accuracy.toInt()} m accurate, ${PhoneLocation.ageMinutes(here)} min old",
         )
         // Rounded to about a kilometre: plenty for the weather, and the service doesn't need more.
-        val today = weather.forecast(round2(here.latitude), round2(here.longitude)) ?: return NO_WEATHER
-        EventLog.add("WEATHER", "Here: $today")
-        return WeatherWords.describe(today)
+        val forecast = weather.forecast(round2(here.latitude), round2(here.longitude)) ?: return NO_WEATHER
+        EventLog.add("WEATHER", "Here${day?.let { ", for $it" } ?: ""}: ${forecast.copy(days = emptyList())}, ${forecast.days.size} days")
+        return WeatherWords.forDay(forecast, day, today)
     }
 
     private fun round2(value: Double) = Math.round(value * 100) / 100.0
+
+    private val webSearch by lazy { WebSearch() }
+
+    /** "Search for …", or a question the AI can't answer: Groq's web search, read out as it came. */
+    private suspend fun searchTheWeb(query: String): String {
+        val started = SystemClock.elapsedRealtime()
+        // Where the phone is (its network's country), so "petrol price" is about here.
+        val country = runCatching { getSystemService(TelephonyManager::class.java).networkCountryIso }.getOrNull()
+            ?.takeIf { it.length == 2 }
+            ?.let { Locale("", it.uppercase(Locale.ROOT)).getDisplayCountry(Locale.ENGLISH) }
+        val result = webSearch.answer(query, NovaSettings.aiKey(this, "Groq"), LocalDate.now(), country)
+        val took = SystemClock.elapsedRealtime() - started
+        return when (result) {
+            is WebSearch.Result.Found -> result.answer.also {
+                EventLog.add("SEARCH", "\"$query\": found in $took ms (${it.length} characters)")
+            }
+            is WebSearch.Result.Failed -> result.say.also {
+                EventLog.add("SEARCH", "\"$query\": ${result.forLog} ($took ms)")
+            }
+        }
+    }
 
     private fun whatIsPlaying(): String {
         val metadata = MediaWatch.controllers.firstOrNull()?.metadata ?: return "Nothing is playing right now."

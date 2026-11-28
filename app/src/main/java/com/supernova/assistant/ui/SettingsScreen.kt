@@ -73,7 +73,7 @@ fun SettingsScreen(
         ) {
             item {
                 when (page) {
-                    null -> Topics(status, onPage, onOpenDiagnostics)
+                    null -> Topics(status, onPage, onOpenDiagnostics, actions.sendReport)
                     SettingsPage.LISTENING -> ListeningPage(status, actions)
                     SettingsPage.VOICE -> VoicePage(status, actions)
                     SettingsPage.BUTTON -> ButtonPage(status, actions)
@@ -92,7 +92,7 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun Topics(status: SetupStatus, onPage: (SettingsPage?) -> Unit, onOpenDiagnostics: () -> Unit) {
+private fun Topics(status: SetupStatus, onPage: (SettingsPage?) -> Unit, onOpenDiagnostics: () -> Unit, onSendReport: () -> Unit) {
     val ai = NovaSettings.AI_SERVICES.filter { status.aiKeys[it] == true }
     val riding = listOfNotNull(
         "briefing".takeIf { status.rideBriefing },
@@ -182,6 +182,7 @@ private fun Topics(status: SetupStatus, onPage: (SettingsPage?) -> Unit, onOpenD
                     )
                 },
                 { ListRow("Diagnostics", icon = R.drawable.ic_monitoring, summary = "Tests and the event log", onClick = onOpenDiagnostics) { Chevron() } },
+                { ListRow("Send a report", icon = R.drawable.ic_share, summary = "Something wrong? Send the event log", onClick = onSendReport) },
             ),
         )
     }
@@ -406,16 +407,28 @@ private fun CallsPage(status: SetupStatus, actions: NovaActions) {
     Column {
         PageStart()
         GroupOf(
-            listOf<@Composable () -> Unit>(
-                {
+            buildList<@Composable () -> Unit> {
+                add {
                     SwitchRow(
                         "Say who's calling", status.announceCalls, actions.setAnnounceCalls,
                         summary = "Over the ring, only in your headset. After a missed call she offers to call back.",
                     )
-                },
-            ),
+                }
+                // Answering needs her to say who's calling first.
+                if (status.announceCalls) {
+                    add {
+                        SwitchRow(
+                            "Answer by voice", status.answerCallsByVoice, actions.setAnswerCallsByVoice,
+                            summary = "She asks \"Should I answer?\": say yes, or no. \"No, I'm riding\" also sends your busy message.",
+                        )
+                    }
+                }
+            },
             inset = NO_ICONS,
         )
+        if (status.answerCallsByVoice && status.announceCalls && !status.canAnswerCalls) {
+            GroupOf(listOf<@Composable () -> Unit>({ ActionRow("Allow Nova to answer phone calls", actions.requestPermissions) }), inset = NO_ICONS)
+        }
         SectionLabel("SIM cards")
         GroupOf(listOf<@Composable () -> Unit>({ ActionRow("Forget the SIM chosen for each contact", actions.forgetSims) }), inset = NO_ICONS)
         Footnote("For someone you've called before, Nova uses the SIM from your call history and says which. Otherwise she asks once.")

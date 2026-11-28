@@ -45,6 +45,7 @@ object NovaSettings {
     private const val VOICE_STYLE = "voice_style"
     private const val ANNOUNCE_MESSAGES = "announce_messages"
     private const val ANNOUNCE_CALLS = "announce_calls"
+    private const val ANSWER_BY_VOICE = "answer_calls_by_voice"
     private const val RIDE_BRIEFING = "ride_briefing"
     private const val LAST_BRIEFING_AT = "last_briefing_at"
     private const val HEADS_UPS = "heads_ups"
@@ -203,6 +204,13 @@ object NovaSettings {
 
     fun setAnnounceCalls(context: Context, on: Boolean) {
         prefs(context).edit().putBoolean(ANNOUNCE_CALLS, on).apply()
+    }
+
+    /** Whether, after saying who's calling, Nova asks "Should I answer?" and takes or declines the call on yes or no. */
+    fun answerCallsByVoice(context: Context): Boolean = prefs(context).getBoolean(ANSWER_BY_VOICE, true)
+
+    fun setAnswerCallsByVoice(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean(ANSWER_BY_VOICE, on).apply()
     }
 
     /** "Natural", "Bright" or "Cute": see NovaVoice.styles. Bright by default. */

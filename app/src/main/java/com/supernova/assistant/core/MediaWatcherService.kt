@@ -62,4 +62,7 @@ class MediaWatcherService : NotificationListenerService() {
             .onFailure { EventLog.add("CALL", "Couldn't read a ${sbn.packageName} call notification: ${it.message}") }
             .getOrNull()?.let { event -> main.post { CallWatch.onEvent?.invoke(event) } }
     }
+
+    // A ringing app call's notification goes when the call is answered elsewhere or the caller gives up.
+    override fun onNotificationRemoved(sbn: StatusBarNotification) = CallWatch.removed(sbn.key)
 }

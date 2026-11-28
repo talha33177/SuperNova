@@ -33,6 +33,12 @@ object CallWords {
         else -> "Call from ${caller.spoken}."
     }
 
+    /**
+     * While it rings, when you can answer by voice. The question has both "yes" and "no" in it, so if the
+     * mic ever caught her own voice it could only read as unclear (see CallReplies), never as an answer.
+     */
+    fun incomingAsk(caller: Caller, app: String? = null): String = incoming(caller, app) + " Should I answer, yes or no?"
+
     /** After a call you didn't take: "You missed a call from Ammu. Call back, or send your busy message?" */
     fun missed(call: MissedCall): String {
         val what = call.app?.let { "a $it call" } ?: "a call"
@@ -70,6 +76,44 @@ object CallWords {
             now.toLocalDate() -> "at $clock"
             now.toLocalDate().minusDays(1) -> "yesterday at $clock"
             else -> "on ${time.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.ENGLISH)} at $clock"
+        }
+    }
+}
+
+/** What you said to "Ammu is calling. Should I answer, yes or no?" */
+enum class CallReply {
+    ANSWER,
+    DECLINE,
+
+    /** Decline, and send them your busy message ("no, tell them I'm riding"). */
+    DECLINE_BUSY,
+}
+
+/** Reads your answer to a ringing call. Anything unclear is null, and then the call simply rings on. */
+object CallReplies {
+    private val strongYes = Regex("\\b(?:answer(?: it)?|pick (?:it )?up|accept|take (?:it|the call)|receive|connect(?: it)?|put (?:them|him|her|it) through|dhoro|dharo)\\b")
+    private val weakYes = Regex("\\b(?:yes|yeah|yep|yup|ok|okay|sure|go ahead|alright|haan|han|ha|hae|ji)\\b")
+    private val strongNo = Regex("\\b(?:reject|decline|cut(?: it| the call)?|hang up|ignore(?: it)?|end (?:it|the call)|kete dao|kato|kete)\\b")
+    // Not "don't" alone: "I don't know who that is" isn't a no (notAnswer catches "don't answer").
+    private val weakNo = Regex("\\b(?:no|nope|nah|na|not now|later|leave it)\\b")
+    private val notAnswer = Regex("\\b(?:don't|dont|do not|never|no need to)\\b(?: \\w+){0,2} (?:answer|pick|take|accept|receive)\\b")
+    private val busy = Regex("\\b(?:busy|riding|driving|on the bike|text (?:them|him|her)|message|tell (?:them|him|her))\\b")
+
+    /** The first of the recognizer's guesses that's a clear answer. */
+    fun fromGuesses(guesses: List<String>): CallReply? = guesses.firstNotNullOfOrNull { parse(it) }
+
+    fun parse(said: String): CallReply? {
+        val t = said.lowercase().replace('’', '\'').replace(Regex("[^a-z' ]"), " ").replace(Regex("\\s+"), " ").trim()
+        if (t.isEmpty()) return null
+        if (notAnswer.containsMatchIn(t)) return if (busy.containsMatchIn(t)) CallReply.DECLINE_BUSY else CallReply.DECLINE
+        val yes = strongYes.containsMatchIn(t) || weakYes.containsMatchIn(t)
+        val no = strongNo.containsMatchIn(t) || weakNo.containsMatchIn(t)
+        val isBusy = busy.containsMatchIn(t)
+        return when {
+            yes && (no || isBusy) -> null // "yes or no", "no, answer it": unclear, so do nothing
+            yes -> CallReply.ANSWER
+            no || isBusy -> if (isBusy) CallReply.DECLINE_BUSY else CallReply.DECLINE
+            else -> null
         }
     }
 }

@@ -35,6 +35,7 @@ import com.supernova.assistant.core.NovaService
 import com.supernova.assistant.core.NovaSettings
 import com.supernova.assistant.core.PhoneSimMemory
 import com.supernova.assistant.core.RedialCatcher
+import com.supernova.assistant.core.Report
 import com.supernova.assistant.ui.ChatScreen
 import com.supernova.assistant.ui.DiagnosticsScreen
 import com.supernova.assistant.ui.HomeScreen
@@ -72,6 +73,7 @@ class MainActivity : ComponentActivity() {
         add(Manifest.permission.ACCESS_FINE_LOCATION) // for sharing where you are (approximate is fine too)
         add(Manifest.permission.SEND_SMS) // for texting and sharing your location
         add(Manifest.permission.READ_CALL_LOG) // who's calling, missed calls, "call them back"
+        add(Manifest.permission.ANSWER_PHONE_CALLS) // "Should I answer?": taking or declining a ringing call by voice
         add(Manifest.permission.READ_CALENDAR) // "what's on today?", and your next event in the ride briefing
         if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
     }.toTypedArray()
@@ -260,6 +262,14 @@ class MainActivity : ComponentActivity() {
             musicPrevious = { music("previous") },
             musicPlayPause = { music("play/pause") },
             musicNext = { music("next") },
+            setAnswerCallsByVoice = { on ->
+                NovaSettings.setAnswerCallsByVoice(this, on)
+                if (on && checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) != PackageManager.PERMISSION_GRANTED) {
+                    permissionLauncher.launch(wantedPermissions)
+                }
+                refresh()
+            },
+            sendReport = ::sendReport,
         )
         setContent {
             val tick = refreshCount.intValue
@@ -388,6 +398,8 @@ class MainActivity : ComponentActivity() {
         voiceStyle = NovaSettings.voiceStyle(this),
         announceMessages = NovaSettings.announceMessages(this),
         announceCalls = NovaSettings.announceCalls(this),
+        answerCallsByVoice = NovaSettings.answerCallsByVoice(this),
+        canAnswerCalls = checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED,
         rideBriefing = NovaSettings.rideBriefing(this),
         headsUps = NovaSettings.headsUps(this),
         rideRecorder = NovaSettings.rideRecorder(this),
@@ -413,9 +425,23 @@ class MainActivity : ComponentActivity() {
         Manifest.permission.ACCESS_COARSE_LOCATION -> "Location (for weather and sharing where you are)"
         Manifest.permission.SEND_SMS -> "SMS (for texting by voice)"
         Manifest.permission.READ_CALL_LOG -> "Call log (to say who called)"
+        Manifest.permission.ANSWER_PHONE_CALLS -> "Phone (to answer calls when you say yes)"
         Manifest.permission.READ_CALENDAR -> "Calendar (for what's on today)"
         Manifest.permission.POST_NOTIFICATIONS -> "Notifications"
         else -> permission.substringAfterLast('.')
+    }
+
+    /** Writes the report (the event log and how Nova is set up) and opens Android's share sheet with it. */
+    private fun sendReport() {
+        lifecycleScope.launch {
+            val file = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { Report.write(this@MainActivity, setupStatus()) }
+                    .onFailure { EventLog.add("REPORT", "Couldn't write the report: ${it.message}") }
+                    .getOrNull()
+            } ?: return@launch
+            runCatching { startActivity(Report.shareIntent(this@MainActivity, file)) }
+                .onFailure { EventLog.add("REPORT", "Couldn't open the share sheet: ${it.message}") }
+        }
     }
 
     private fun hasMicPermission(): Boolean {

@@ -92,7 +92,8 @@ private fun describe(command: Command): String = when (command) {
     Command.ListReminders -> "say your reminders"
     Command.CancelReminders -> "cancel all reminders and timers"
     is Command.ShareLocation -> "send your location to ${command.contact} (${command.number})"
-    is Command.Weather -> "say the weather" + (command.place?.let { " in $it" } ?: "")
+    is Command.Weather -> "say the weather" + (command.place?.let { " in $it" } ?: "") + (command.day?.let { " for $it" } ?: "")
+    is Command.WebSearch -> "search the web for \"${command.query}\""
     is Command.Navigate -> "start Google Maps directions to ${command.place}"
     Command.StopNavigation -> "stop Google Maps directions"
     is Command.Traffic -> "compare routes to ${command.place} with live traffic"

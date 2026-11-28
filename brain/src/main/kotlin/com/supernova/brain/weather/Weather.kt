@@ -1,5 +1,6 @@
 package com.supernova.brain.weather
 
+import com.supernova.brain.Agenda
 import com.supernova.brain.TimeWords
 import com.supernova.brain.ai.HttpTransport
 import com.supernova.brain.ai.OkHttpTransport
@@ -10,13 +11,17 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import java.net.URLEncoder
+import java.time.LocalDate
+import java.time.format.TextStyle
+import java.util.Locale
 import kotlin.math.roundToInt
 
 data class Place(val name: String, val latitude: Double, val longitude: Double)
 
 /**
  * Today's weather: now (temperature in °C, WMO weather code, wind in km/h) plus today's range and rain
- * chance, and [rainSoon]: rain likely within the next three hours.
+ * chance, and [rainSoon]: rain likely within the next three hours. [days] is the forecast for today and
+ * the next 6 days, today first.
  */
 data class Weather(
     val temperature: Double,
@@ -26,6 +31,17 @@ data class Weather(
     val low: Double? = null,
     val rainChance: Int? = null,
     val rainSoon: RainSoon? = null,
+    val days: List<DayForecast> = emptyList(),
+)
+
+/** One day of the forecast: its weather code, range in °C, rain chance in % and strongest wind in km/h. */
+data class DayForecast(
+    val date: LocalDate,
+    val code: Int,
+    val high: Double,
+    val low: Double,
+    val rainChance: Int? = null,
+    val windKmh: Double? = null,
 )
 
 /** The first hour (0–23, local time) in the next three with a [chance] of rain of 50 % or more. */
@@ -47,8 +63,8 @@ class WeatherClient(private val http: HttpTransport = OkHttpTransport()) {
     suspend fun forecast(latitude: Double, longitude: Double): Weather? {
         val url = "https://api.open-meteo.com/v1/forecast?latitude=$latitude&longitude=$longitude" +
             "&current=temperature_2m,weather_code,wind_speed_10m" +
-            "&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max" +
-            "&hourly=precipitation_probability&forecast_days=2&timezone=auto"
+            "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,wind_speed_10m_max" +
+            "&hourly=precipitation_probability&forecast_days=7&timezone=auto"
         val json = getJson(url) ?: return null
         val current = json["current"] as? JsonObject ?: return null
         val daily = json["daily"] as? JsonObject
@@ -60,7 +76,29 @@ class WeatherClient(private val http: HttpTransport = OkHttpTransport()) {
             low = daily.firstNumber("temperature_2m_min"),
             rainChance = daily.firstNumber("precipitation_probability_max")?.roundToInt(),
             rainSoon = rainSoon(json["hourly"] as? JsonObject, current.text("time")),
+            days = days(daily),
         )
+    }
+
+    /** The daily forecast, in the place's own time zone; a day missing its code or range is left out. */
+    private fun days(daily: JsonObject?): List<DayForecast> {
+        val dates = (daily?.get("time") as? JsonArray)?.map { (it as? JsonPrimitive)?.contentOrNull } ?: return emptyList()
+        fun numbers(key: String) = (daily[key] as? JsonArray)?.map { (it as? JsonPrimitive)?.doubleOrNull }.orEmpty()
+        val codes = numbers("weather_code")
+        val highs = numbers("temperature_2m_max")
+        val lows = numbers("temperature_2m_min")
+        val rain = numbers("precipitation_probability_max")
+        val wind = numbers("wind_speed_10m_max")
+        return dates.indices.mapNotNull { i ->
+            DayForecast(
+                date = dates[i]?.let { runCatching { LocalDate.parse(it) }.getOrNull() } ?: return@mapNotNull null,
+                code = codes.getOrNull(i)?.toInt() ?: return@mapNotNull null,
+                high = highs.getOrNull(i) ?: return@mapNotNull null,
+                low = lows.getOrNull(i) ?: return@mapNotNull null,
+                rainChance = rain.getOrNull(i)?.roundToInt(),
+                windKmh = wind.getOrNull(i),
+            )
+        }
     }
 
     /** From the hourly forecast: the first of the next three hours (this one included) with a 50 % or higher rain chance. */
@@ -108,6 +146,106 @@ object WeatherWords {
         }
         if (weather.windKmh >= 30) parts += "It's windy: ${weather.windKmh.roundToInt()} kilometres an hour."
         return parts.joinToString(" ")
+    }
+
+    /**
+     * The weather for the day you asked about: [day] null or "today" for now and today, "tomorrow", a weekday,
+     * YYYY-MM-DD, or anything with "week" or "days" in it for the next 7 days. [today] is the phone's date.
+     */
+    fun forDay(weather: Weather, day: String?, today: LocalDate, place: String? = null): String {
+        val said = day?.trim()?.lowercase()?.takeIf { it.isNotEmpty() && it != "now" && it != "today" } ?: return describe(weather, place)
+        if (weather.days.isEmpty()) return describe(weather, place)
+        if (Regex("\\b(?:week|weekend|days)\\b").containsMatchIn(said)) return describeWeek(weather.days, place)
+        val date = Agenda.dayOf(said, today) ?: return describeWeek(weather.days, place)
+        val index = weather.days.indexOfFirst { it.date == date }
+        return when {
+            date == today || index == 0 -> describe(weather, place)
+            index > 0 -> describeDay(weather.days, index, place)
+            else -> "I can only see the next ${weather.days.size} days. " + describeWeek(weather.days, place)
+        }
+    }
+
+    /** "Tomorrow: clear skies, between 18 and 29 degrees. Little chance of rain. A little warmer than today." */
+    fun describeDay(days: List<DayForecast>, index: Int, place: String? = null): String {
+        val day = days[index]
+        val label = if (index == 1) "Tomorrow" else "On ${weekday(day.date)}"
+        val where = place?.let { " in $it" } ?: ""
+        val parts = mutableListOf("$label$where: ${dayCondition(day.code)}, between ${day.low.roundToInt()} and ${day.high.roundToInt()} degrees.")
+        rain(day.rainChance)?.let { parts += it }
+        day.windKmh?.takeIf { it >= 30 }?.let { parts += "Windy, up to ${it.roundToInt()} kilometres an hour." }
+        if (index > 0) parts += compared(day.high - days[0].high)
+        return parts.joinToString(" ")
+    }
+
+    /** "The next 7 days: mostly clear, between 17 and 30 degrees. Rain is likely Thursday and Friday." */
+    fun describeWeek(days: List<DayForecast>, place: String? = null): String {
+        val where = place?.let { " in $it" } ?: ""
+        val low = days.minOf { it.low }.roundToInt()
+        val high = days.maxOf { it.high }.roundToInt()
+        val parts = mutableListOf("The next ${days.size} days$where: ${weekCondition(days)}, between $low and $high degrees.")
+        val wet = days.withIndex().filter { (it.value.rainChance ?: 0) >= 50 }.map { dayWord(it.value.date, it.index) }
+        parts += when {
+            wet.isEmpty() -> "No rain expected."
+            wet.size >= 5 -> "Rain is likely most days."
+            else -> "Rain is likely ${joined(wet)}."
+        }
+        val hottest = days.withIndex().maxBy { it.value.high }
+        if (hottest.value.high >= 33) parts += "Hottest ${dayWord(hottest.value.date, hottest.index)}: ${hottest.value.high.roundToInt()} degrees."
+        return parts.joinToString(" ")
+    }
+
+    private fun rain(chance: Int?): String? = chance?.let {
+        when {
+            it >= 60 -> "High chance of rain: $it percent."
+            it >= 30 -> "$it percent chance of rain."
+            else -> "Little chance of rain."
+        }
+    }
+
+    /** Another day's high against today's: a degree or so either way is "about the same". */
+    private fun compared(diff: Double): String = when {
+        diff >= 3 -> "Warmer than today."
+        diff >= 1.5 -> "A little warmer than today."
+        diff <= -3 -> "Cooler than today."
+        diff <= -1.5 -> "A little cooler than today."
+        else -> "About the same temperature as today."
+    }
+
+    private fun weekCondition(days: List<DayForecast>): String = when {
+        days.count { it.code <= 1 } * 2 >= days.size -> "mostly clear"
+        days.count { it.code <= 3 } * 2 >= days.size -> "mostly dry, with some clouds"
+        days.count { raining(it.code) } * 2 >= days.size -> "rainy"
+        else -> "changeable"
+    }
+
+    private fun dayWord(date: LocalDate, index: Int) = when (index) {
+        0 -> "today"
+        1 -> "tomorrow"
+        else -> weekday(date)
+    }
+
+    private fun weekday(date: LocalDate) = date.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.ENGLISH)
+
+    private fun joined(items: List<String>) = if (items.size == 1) items.single() else items.dropLast(1).joinToString(", ") + " and " + items.last()
+
+    /** A day's weather as a thing, not "it's raining" ("Tomorrow: light rain"). */
+    fun dayCondition(code: Int): String = when (code) {
+        0 -> "clear skies"
+        1 -> "mostly clear"
+        2 -> "partly cloudy"
+        3 -> "cloudy"
+        45, 48 -> "fog"
+        51, 53, 55, 56, 57 -> "drizzle"
+        61 -> "light rain"
+        63, 66 -> "rain"
+        65, 67 -> "heavy rain"
+        71, 73, 75, 77, 85, 86 -> "snow"
+        80 -> "light showers"
+        81 -> "showers"
+        82 -> "heavy showers"
+        95 -> "thunderstorms"
+        96, 99 -> "thunderstorms with hail"
+        else -> "changeable weather"
     }
 
     /** True when the weather code means it's raining (drizzle, rain, showers or thunderstorms) right now. */

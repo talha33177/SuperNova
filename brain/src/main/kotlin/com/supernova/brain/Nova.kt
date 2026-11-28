@@ -69,6 +69,8 @@ object Nova {
     fun filler(heard: String, random: Random = Random.Default): String {
         val t = heard.lowercase()
         val options = when {
+            Regex("\\b(search|google|look up|find out|online|news|latest|score|price)\\b").containsMatchIn(t) ->
+                listOf("Let me look that up…", "One sec, checking online.", "Searching…")
             Regex("\\b(weather|rain|hot|cold|temperature|umbrella)\\b").containsMatchIn(t) ->
                 listOf("Let me check the sky…", "One sec, checking the weather.", "Ooh, let me look outside for you.")
             Regex("\\b(traffic|route|road|way to|how long)\\b").containsMatchIn(t) ->

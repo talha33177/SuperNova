@@ -59,6 +59,19 @@ fun DiagnosticsScreen(running: Boolean, log: List<LogEntry>, actions: NovaAction
                         Gap(8.dp)
                         PrimaryButton("Turn Nova on", actions.startNova, Modifier.fillMaxWidth(), icon = R.drawable.ic_power_settings_new)
                     }
+                    SectionLabel("Something wrong?")
+                    GroupOf(
+                        listOf<@Composable () -> Unit>({
+                            ListRow("Send a report", summary = "The event log, as a file, through WhatsApp or email", onClick = actions.sendReport) {
+                                NovaIcon(R.drawable.ic_share, tint = scheme.primary)
+                            }
+                        }),
+                        inset = 16.dp,
+                    )
+                    Footnote(
+                        "It has what the log below has: what you said to Nova, who messaged or called, and how she's set up. " +
+                            "Never your AI keys. You choose who gets it.",
+                    )
                     SectionLabel("“Hey Nova”")
                     GroupOf(
                         listOf<@Composable () -> Unit>(

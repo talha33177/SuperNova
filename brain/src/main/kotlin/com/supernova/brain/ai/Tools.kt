@@ -60,8 +60,16 @@ object Tools {
         tool("share_location", "Send the user's current location to a contact.") {
             string("contact", "The contact's name exactly as the user said it", required = true)
         }
-        tool("get_weather", "Tell the weather.") {
+        tool("get_weather", "Tell the weather: now and today, or the forecast for another day or the next 7 days.") {
             string("place", "A place name, only if the user named one; otherwise the user's current location")
+            string("day", "Leave it out for now and today; tomorrow, a weekday like friday, YYYY-MM-DD, or week for the next 7 days")
+        }
+        tool(
+            "web_search",
+            "Search the web for anything you don't know for sure or that changes: news, sports scores, prices, " +
+                "opening hours, people, places, events. The phone answers with what the web says.",
+        ) {
+            string("query", "What to search for, with the names, place and date that matter", required = true)
         }
         tool("set_timer", "Start a countdown timer.") {
             integer("minutes", "How many minutes", required = true)
@@ -140,7 +148,8 @@ object Tools {
         "forget_fact" -> args.text("fact")?.let { Command.ForgetFact(it) }
         "cancel_reminders" -> Command.CancelReminders
         "share_location" -> args.text("contact")?.let { Command.ShareLocation(it) }
-        "get_weather" -> Command.Weather(args.text("place"))
+        "get_weather" -> Command.Weather(args.text("place"), args.text("day")?.lowercase()?.takeUnless { it == "today" || it == "now" })
+        "web_search" -> args.text("query")?.let { Command.WebSearch(it) }
         "save_note" -> args.text("text")?.let { Command.SaveNote(it) }
         "read_notes" -> Command.ReadNotes
         "cancel_reminder" -> args.text("about")?.let { Command.CancelReminder(it) }

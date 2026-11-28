@@ -23,6 +23,8 @@
     <uses-permission android:name="android.permission.SEND_SMS" />
     <!-- Who's calling (the incoming number), missed calls, and "call them back". -->
     <uses-permission android:name="android.permission.READ_CALL_LOG" />
+    <!-- "Ammu is calling. Should I answer?": taking or declining a ringing phone call when you say yes or no. -->
+    <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
     <!-- "What's on today?" and your next event in the ride briefing (Samsung Calendar or any calendar on the phone). -->
     <uses-permission android:name="android.permission.READ_CALENDAR" />
     <!-- "Display over other apps": lets Nova open Google Maps directions while the phone is locked. -->
@@ -104,6 +106,17 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+
+        <!-- "Send a report": shares the event log file with the app you choose (WhatsApp, email). -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.reports"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/report_paths" />
+        </provider>
 
         <!-- Notification access for this service lets the app see and control music apps. -->
         <service

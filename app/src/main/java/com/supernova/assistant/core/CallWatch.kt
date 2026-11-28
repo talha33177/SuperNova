@@ -77,6 +77,35 @@ object CallWatch {
 
     private val missedWords = Regex("(?i)\\bmissed (?:voice |video |audio )?calls?\\b")
     private val answerButton = Regex("(?i)\\b(?:answer|accept|pick up)\\b")
+    private val declineButton = Regex("(?i)\\b(?:decline|reject|dismiss|hang up|end call)\\b")
+
+    /** The Answer and Decline buttons of the app call ringing now (WhatsApp, Messenger…), and when it was seen. */
+    private class RingingAppCall(val key: String, val answer: Notification.Action?, val decline: Notification.Action?, val seenAt: Long)
+
+    @Volatile
+    private var ringingAppCall: RingingAppCall? = null
+
+    /** A notification went: if it was the ringing app call's, its buttons can't be pressed any more. */
+    fun removed(key: String) {
+        if (ringingAppCall?.key == key) ringingAppCall = null
+    }
+
+    /** An app call has been ringing within the last minute and its buttons haven't been used. */
+    fun appCallRinging(): Boolean = ringingAppCall?.let { System.currentTimeMillis() - it.seenAt < 60_000 && it.answer != null } == true
+
+    /** Presses the ringing app call's Answer button ([answer]) or its Decline button. False if there's none. */
+    fun pressAppCallButton(answer: Boolean): Boolean {
+        val call = ringingAppCall?.takeIf { System.currentTimeMillis() - it.seenAt < 60_000 } ?: return false
+        val button = (if (answer) call.answer else call.decline) ?: return false
+        ringingAppCall = null
+        return runCatching {
+            button.actionIntent.send()
+            true
+        }.getOrElse {
+            EventLog.add("CALL", "Couldn't press \"${button.title}\": ${it.message}")
+            false
+        }
+    }
 
     fun hasCallLog(context: Context) =
         context.checkSelfPermission(Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED
@@ -230,7 +259,19 @@ object CallWatch {
                 EventLog.add("CALL", "Notification from $summary")
             }
         }
+        // Answered, or turned into a missed call: its ringing buttons are gone.
+        if (!incoming && ringingAppCall?.key == sbn.key) ringingAppCall = null
         if (!missed && !incoming) return null
+        // Kept fresh on every update while it rings, so "yes" or "no" can press the right button.
+        if (incoming && app != null) {
+            val actions = n.actions.orEmpty()
+            ringingAppCall = RingingAppCall(
+                sbn.key,
+                answer = actions.firstOrNull { answerButton.containsMatchIn(it.title?.toString().orEmpty()) },
+                decline = actions.firstOrNull { declineButton.containsMatchIn(it.title?.toString().orEmpty()) },
+                seenAt = System.currentTimeMillis(),
+            )
+        }
         if (!firstTime("${sbn.key}|${if (missed) "missed:$text" else "incoming"}")) return null
 
         val name = callerName(title, text, person, app)
