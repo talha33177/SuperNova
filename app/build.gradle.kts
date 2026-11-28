@@ -18,8 +18,8 @@ android {
         applicationId = "com.supernova.assistant"
         minSdk = 31
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1" // raise versionCode (and this) for each APK you send to friends
+        versionCode = 2
+        versionName = "0.2" // raise versionCode (and this) for each APK you send to friends
 
         // The wake-word engine ships native code for several kinds of phones; keep only 64-bit ARM
         // (your Galaxy M62) so the app stays small.
